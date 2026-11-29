@@ -49,6 +49,7 @@ class Pred:
     label: str = UNLABELLED
     confidence: float | None = None
     reasons: list[str] = field(default_factory=list)
+    cut: list[Span] = field(default_factory=list)   # menu seconds the short leaves out
 
 
 @dataclass
@@ -69,7 +70,7 @@ class Recording:
 def preds_from_json(data: dict) -> list[Pred]:
     return [
         Pred(m["start"], m["end"], m["peak"], m["score"], m.get("label", UNLABELLED),
-             m.get("confidence"), m.get("reasons", []))
+             m.get("confidence"), m.get("reasons", []), [tuple(s) for s in m.get("cut", [])])
         for m in data["moments"]
     ]
 
@@ -154,7 +155,21 @@ def relevance(rec: Recording, preds: list[Pred], ks=(5, 10, 20)) -> dict:
     out["non_gameplay_fp_per_h"] = (
         sum(inside(p.peak, rec.non_gameplay) for p in ranked) / hours if hours else None
     )
+    out["menu_in_top10_s"] = (
+        sum(menu_left(p, rec.non_gameplay) for p in ranked[:10]) if rec.non_gameplay else None
+    )
     return out
+
+
+def menu_left(pred: Pred, non_gameplay: list[Span]) -> float:
+    """Seconds of labelled menu that stay in the short made from `pred`, after the menus it cuts."""
+    total = 0.0
+    for a, b in non_gameplay:
+        overlap = max(0.0, min(b, pred.end) - max(a, pred.start))
+        for c, d in pred.cut:
+            overlap -= max(0.0, min(b, d, pred.end) - max(a, c, pred.start))
+        total += max(0.0, overlap)
+    return total
 
 
 # --------------------------------------------------------------------------- classification

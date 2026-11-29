@@ -18,7 +18,8 @@ from .. import config, pipeline, video_io
 from . import metrics as m
 from .dataset import EvalSet
 
-METRICS = ("p@5", "p@10", "p@20", "ndcg@5", "ndcg@10", "ndcg@20", "recall", "recall_strict", "non_gameplay_fp_per_h")
+METRICS = ("p@5", "p@10", "p@20", "ndcg@5", "ndcg@10", "ndcg@20", "recall", "recall_strict", "non_gameplay_fp_per_h",
+           "menu_in_top10_s")
 DESCRIBE = {
     "p@5": "share of the top 5 that are highlights",
     "p@10": "share of the top 10 that are highlights",
@@ -29,6 +30,7 @@ DESCRIBE = {
     "recall": "share of highlights found (IoU ≥ 0.3 or peak inside)",
     "recall_strict": "share of highlights found with IoU ≥ 0.5",
     "non_gameplay_fp_per_h": "suggestions inside menus/map/pause, per hour",
+    "menu_in_top10_s": "seconds of labelled menu/map/pause left in the top 10 shorts",
 }
 SEEK = "vvideo://seek"
 
@@ -59,7 +61,7 @@ def run_detector(rec: m.Recording, save: Path, *, log=_ignore, progress=_ignore,
     source = Path(rec.path)
     if not source.is_file():
         raise FileNotFoundError(f"{rec.id}: recording not found at {source}")
-    analysis = find_moments(source, track=rec.track, voice_track=rec.voice_track, fresh=fresh,
+    analysis = find_moments(source, track=rec.track, voice_track=rec.voice_track, game=rec.game, fresh=fresh,
                             log=log, progress=progress, cancel=cancel)
     data = {
         "recording": rec.id,
@@ -68,6 +70,7 @@ def run_detector(rec: m.Recording, save: Path, *, log=_ignore, progress=_ignore,
         "language": analysis.language,
         "moments": [
             {"start": x.start, "end": x.end, "peak": x.peak, "score": x.score, "reasons": x.reasons,
+             "cut": [[a, b] for a, b in analysis.menus if a < x.end and b > x.start],
              **({"label": x.label, "label2": x.label2, "level": x.level, "explanation": x.explanation}
                 if hasattr(x, "label") else {}),
              **({"confidence": x.confidence} if getattr(x, "confidence", None) is not None else {})}
@@ -179,7 +182,7 @@ def _relevance_rows(recs, result, against) -> list[str]:
         sep += "---|---|"
     rows = [head, sep]
     for key in METRICS:
-        pct = key != "non_gameplay_fp_per_h"
+        pct = key not in ("non_gameplay_fp_per_h", "menu_in_top10_s")
         values = [result["relevance"][r.id][key] for r in recs]
         ci = m.bootstrap_ci(values)
         cells = [fmt(m.mean(values), pct), f"{fmt(ci[0], pct)} – {fmt(ci[1], pct)}" if ci else "n/a"]

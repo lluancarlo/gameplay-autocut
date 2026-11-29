@@ -11,6 +11,10 @@ what the picture looked like. It answers in JSON: a 0-10 score, the event, a
 title and a one-line description for the short, and where the action really
 starts. The number reviewed scales with the recording's length; `skip` (a
 threading.Event) ends the review early and keeps what is done.
+
+Menus are never shown to it: when a clip spans a menu the analysis took out
+(timeline.py), its frames come from the gameplay pieces only, the seconds it is
+told count gameplay only, and its answers are mapped back through the pieces.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from pathlib import Path
 
 from .. import video_io
 from . import models
+from .timeline import inside, subtract
 
 RUNTIME = {
     "name": "llama.cpp b12645 (Vulkan)",
@@ -206,12 +211,16 @@ def _clock(seconds: float) -> str:
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60:02d}:{s % 60:02d}"
 
 
-def dossier(moment, start: float, end: float, heard, screen, game: str) -> str:
-    """Everything known about [start, end), as text the model can read."""
+def dossier(moment, start: float, end: float, heard, screen, game: str, pieces: list | None = None) -> str:
+    """Everything known about [start, end), as text the model can read (only its gameplay `pieces`)."""
+    pieces = pieces or [(start, end)]
+    length = sum(b - a for a, b in pieces)
     lines = [f"Game: {game}. This is a candidate clip from a gameplay recording, from {_clock(start)} to "
-             f"{_clock(end)} ({end - start:.0f} s). Second 0 below is {_clock(start)}."]
-    player = [w for w in heard.player_words if start <= w.start < end]
-    story = [w for w in heard.game_words if start <= w.start < end]
+             f"{_clock(end)} ({length:.0f} s). Second 0 below is {_clock(start)}."]
+    if len(pieces) > 1:
+        lines.append("A pause menu or map screen was cut out of it; the seconds below count gameplay only.")
+    player = [w for w in heard.player_words if inside(w.start, pieces)]
+    story = [w for w in heard.game_words if inside(w.start, pieces)]
     if player:
         lines.append("The player says: " + " ".join(w.text for w in player)[:600])
     elif heard.mode == "none":
@@ -219,8 +228,9 @@ def dossier(moment, start: float, end: float, heard, screen, game: str) -> str:
     if story:
         lines.append("Game characters say (audio): " + " ".join(w.text for w in story)[:600])
     if screen is not None:
-        subtitles = [l["text"] for l in screen.near(start, end) if l["zone"] == "subtitle"]
-        notes = [l["text"] for l in screen.near(start, end) if l["zone"] != "subtitle" and len(l["text"]) > 12]
+        near = [l for l in screen.near(start, end) if inside(l["t"], pieces) or l["t"] == end]
+        subtitles = [l["text"] for l in near if l["zone"] == "subtitle"]
+        notes = [l["text"] for l in near if l["zone"] != "subtitle" and len(l["text"]) > 12]
         if subtitles:
             lines.append("Subtitles on screen: " + " | ".join(dict.fromkeys(subtitles))[:600])
         if notes:
@@ -254,16 +264,21 @@ own for what these frames show; never reuse an example."""
 
 
 def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict, cache: Path, *, log, progress,
-           cancel: video_io.Canceller, skip: threading.Event | None = None) -> dict:
-    """Review the strongest candidates in order; returns a summary. Moments get .ai and a new .score."""
+           cancel: video_io.Canceller, skip: threading.Event | None = None, menus: list | None = None) -> dict:
+    """Review the strongest candidates in order; returns a summary. Moments get .ai and a new .score.
+
+    `menus`: the [start, end) seconds the analysis took out as menus; never shown, never counted.
+    cfg["game"] names the game; cfg["cache_tag"] keeps each game's answers apart."""
+    menus = [tuple(span) for span in menus or []]
     budget = int(min(cfg["max_reviews"], max(cfg["min_reviews"], round(duration / 60 / cfg["minutes_per_review"]))))
     marked = [m for m in moments if getattr(m, "marked", None) is not None]
     others = sorted((m for m in moments if getattr(m, "marked", None) is None), key=lambda m: -m.score)
     queue_ = marked + others[:max(0, budget - len(marked))]   # what the player marked is always reviewed
     model = model_for(cfg)
-    store_file = cache / f"judge-{model_id(model)}.json"
+    store_file = cache / f"judge-{model_id(model)}{cfg.get('cache_tag', '')}.json"
     store = json.loads(store_file.read_text(encoding="utf-8")) if store_file.is_file() else {}
-    todo = [m for m in queue_ if _key(m) not in store]
+    lead = float(cfg["look_before_s"])
+    todo = [m for m in queue_ if _key(m, menus, lead) not in store]
     summary = {"model": model["name"], "planned": len(queue_), "reviewed": 0, "skipped": False, "seconds": 0.0}
     server = None
     started = time.perf_counter()
@@ -279,11 +294,11 @@ def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict,
                 summary["skipped"] = True
                 log("   ⏭️  AI review stopped early: using what is reviewed so far")
                 break
-            key = _key(moment)
+            key = _key(moment, menus, lead)
             if key not in store:
                 tick = time.perf_counter()
                 try:
-                    store[key] = _judge(server, path, moment, heard, screen, cfg, cancel)
+                    store[key] = _judge(server, path, moment, heard, screen, cfg, cancel, menus)
                 except video_io.Cancelled:
                     raise
                 except Exception as error:  # noqa: BLE001 -- one bad answer does not stop the review
@@ -291,14 +306,14 @@ def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict,
                     continue
                 store_file.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
                 each = time.perf_counter() - tick
-                left = sum(1 for m in queue_[index:] if _key(m) not in store) * each
+                left = sum(1 for m in queue_[index:] if _key(m, menus, lead) not in store) * each
                 log(f"   🤖 {index}/{len(queue_)} · {store[key]['score']}/10 {store[key]['title']} · "
                     f"~{max(0, left) / 60:.0f} min left")
             _apply(moment, store[key], cfg)
             summary["reviewed"] += 1
             progress(index, len(queue_))
         if server is not None and not summary["skipped"] and cfg.get("rerank_top", 0) > 1:
-            summary["reranked"] = _rerank(server, path, moments, store, store_file, cfg, log, cancel)
+            summary["reranked"] = _rerank(server, path, moments, store, store_file, cfg, log, cancel, menus)
     finally:
         if server is not None:
             server.stop()
@@ -306,39 +321,87 @@ def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict,
     return summary
 
 
-def _key(moment) -> str:
-    return f"{moment.start:.1f}-{moment.end:.1f}"
+def _key(moment, menus: list | None = None, lead: float = 10.0) -> str:
+    """Which answer belongs to which clip. A clip with a menu cut out of it says which: the same bounds
+    with different menus are a different clip."""
+    key = f"{moment.start:.1f}-{moment.end:.1f}"
+    cut = [(a, b) for a, b in menus or [] if a < moment.end and b > moment.start - lead]
+    return key + ("|menus " + ",".join(f"{a:g}-{b:g}" for a, b in cut) if cut else "")
 
 
-def _judge(server: Server, path: Path, moment, heard, screen, cfg: dict, cancel) -> dict:
+def allot(pieces: list, count: int) -> list[int]:
+    """`count` frames shared out over the pieces by length (largest remainder)."""
+    lengths = [b - a for a, b in pieces]
+    total = sum(lengths) or 1.0
+    raw = [count * length / total for length in lengths]
+    shares = [int(r) for r in raw]
+    for i in sorted(range(len(raw)), key=lambda i: shares[i] - raw[i])[: count - sum(shares)]:
+        shares[i] += 1
+    return shares
+
+
+def to_real(x: float, pieces: list) -> float:
+    """Seconds into the gameplay of a clip -> seconds in the recording."""
+    offset = 0.0
+    for a, b in pieces:
+        if x < offset + (b - a):
+            return a + max(0.0, x - offset)
+        offset += b - a
+    return float(pieces[-1][1]) if pieces else x
+
+
+def gameplay_frames(path: Path, pieces: list, count: int, width: int, cancel) -> tuple[list[bytes], list[float]]:
+    """Frames spread over the gameplay pieces, and the gameplay second of each."""
+    pictures, times, offset = [], [], 0.0
+    for (a, b), share in zip(pieces, allot(pieces, count)):
+        if share:
+            got = frames(path, a, b, share, width, cancel)
+            pictures += got
+            times += [offset + i * (b - a) / share for i in range(len(got))]
+        offset += b - a
+    return pictures, times
+
+
+def _judge(server: Server, path: Path, moment, heard, screen, cfg: dict, cancel, menus: list | None = None) -> dict:
     lead = float(cfg["look_before_s"])
     start, end = max(0.0, moment.start - lead), moment.end
-    pictures = frames(path, start, end, int(cfg["frames"]), int(cfg["frame_width"]), cancel)
+    pieces = subtract(start, end, menus or []) or [(start, end)]
+    pictures, at = gameplay_frames(path, pieces, int(cfg["frames"]), int(cfg["frame_width"]), cancel)
     if not pictures:
         raise RuntimeError("no frames")
-    length = end - start
-    times = [round(i * length / len(pictures)) for i in range(len(pictures))]
-    text = PROMPT.format(dossier=dossier(moment, start, end, heard, screen, cfg["game"]), count=len(pictures),
-                         times=", ".join(map(str, times)), game=cfg["game"], last=int(length))
+    length = sum(b - a for a, b in pieces)
+    times = [round(t) for t in at]
+    text = PROMPT.format(dossier=dossier(moment, start, end, heard, screen, cfg["game"], pieces),
+                         count=len(pictures), times=", ".join(map(str, times)), game=cfg["game"], last=int(length))
     content = [{"type": "text", "text": text}] + [
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(p).decode()}}
         for p in pictures]
     answer = server.ask(content, int(cfg["max_tokens"]))
     answer["window_start"] = start
+    if len(pieces) > 1:
+        answer["pieces"] = [list(p) for p in pieces]
     return answer
 
 
 def _apply(moment, answer: dict, cfg: dict) -> None:
-    """Blend the AI score into the ranking and, when it makes sense, move the start to where the action begins."""
+    """Blend the AI score into the ranking and, when it makes sense, move the start to where the action begins.
+
+    The AI's seconds count from the start of what it was shown: through the gameplay pieces when a menu
+    was cut out of the clip."""
     moment.ai = {k: answer.get(k) for k in ("score", "event", "title", "description", "why")}
+    pieces = answer.get("pieces")
+
+    def real(x) -> float:
+        return to_real(float(x), pieces) if pieces else answer.get("window_start", moment.start) + float(x)
+
     if "best_moment_at" in answer:
-        best = answer.get("window_start", moment.start) + float(answer["best_moment_at"])
+        best = real(answer["best_moment_at"])
         # The teaser shows something from the clip itself, never from the seconds before it.
         moment.ai["best_at"] = round(min(max(best, moment.start + 0.75), moment.end - 0.75), 2)
     weight = float(cfg["weight"])
     base = moment.detector_score or moment.score
     moment.score = int(round(weight * answer["score"] * 10 + (1 - weight) * base))
-    begins = answer.get("window_start", moment.start) + float(answer.get("action_starts_at", 0))
+    begins = real(answer.get("action_starts_at", 0))
     proposed = max(0.0, begins - float(cfg["pre_roll_s"]))
     if moment.start - float(cfg["look_before_s"]) <= proposed < moment.end - 8 and abs(proposed - moment.start) >= 2:
         moment.ai["start_moved_from"] = moment.start
@@ -350,7 +413,8 @@ PAIR_PROMPT = """Two candidate clips from the same {game} recording. The first {
 spectacular from the first seconds? Answer A or B and why, briefly. Clip A: {ta}. Clip B: {tb}."""
 
 
-def _rerank(server: Server, path: Path, moments: list, store: dict, store_file: Path, cfg: dict, log, cancel) -> int:
+def _rerank(server: Server, path: Path, moments: list, store: dict, store_file: Path, cfg: dict, log, cancel,
+            menus: list | None = None) -> int:
     """One bubble pass over the top reviewed moments, comparing neighbours two at a time.
 
     Absolute 0-10 scores drift from one answer to the next; "which of these two
@@ -365,9 +429,10 @@ def _rerank(server: Server, path: Path, moments: list, store: dict, store_file: 
     for i in range(len(top) - 1):
         cancel.check()
         a, b = top[i], top[i + 1]
-        key = f"pair:{_key(a)}|{_key(b)}"
+        key = f"pair:{_key(a, menus, 0)}|{_key(b, menus, 0)}"
         if key not in store:
-            pics = [frames(path, m.start, m.end, 4, 384, cancel) for m in (a, b)]
+            pics = [gameplay_frames(path, subtract(m.start, m.end, menus or []) or [(m.start, m.end)], 4, 384,
+                                    cancel)[0] for m in (a, b)]
             if not pics[0] or not pics[1]:
                 continue
             text = PAIR_PROMPT.format(game=cfg["game"], a=len(pics[0]), b=len(pics[1]),

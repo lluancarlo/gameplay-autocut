@@ -6,17 +6,16 @@
   "method": "Contact sheets at one frame every 5 s plus the Whisper transcript. The audio was NOT listened to and nothing was watched in motion, so bounds are +-5 s and ratings are provisional. A human must review this file and set status to 'reviewed' before it counts.",
   "duration": 931.81,
   "reviewed_spans": [[0, 931.81]],
+  "non_gameplay_note": "Redrawn 2026-11-29 from 1-frame-per-second contact sheets, to the menu rule: pause menu (every tab), map, settings, loading and save screens and the fades between them are non-gameplay; HUD, weapon wheel (00:58-01:10), car options (14:54-15:02), phone, shops and minigames are gameplay. Bounds +-1 s; a human must check them.",
   "non_gameplay": [
-    [8, 13],
-    [58, 67],
-    [143, 148],
-    [287, 298],
-    [513, 528],
-    [533, 547],
-    [763, 768],
-    [823, 838],
-    [893, 903],
-    [908, 931.81]
+    [0, 2],
+    [10, 13],
+    [290, 302],
+    [516, 530],
+    [534, 552],
+    [765, 769],
+    [824, 838],
+    [912, 931.81]
   ],
   "moments": [
     {"start": 70, "end": 82, "rating": 1, "label": "vehicle", "note": "possible collision with a pole near the traffic light, ~01:12 -- verify"},

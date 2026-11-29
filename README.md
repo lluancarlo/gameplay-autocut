@@ -20,7 +20,7 @@ It runs on Windows, entirely on your own PC, and is tuned for **GTA 6** for now.
 
 The window walks you through four steps:
 
-1. **Video**: choose or drop a recording.
+1. **Video**: choose or drop a recording, and pick the game.
 2. **Find clips**: Gameplay AutoCut listens to the audio, looks at the picture 10 times a
    second and reads text on screen. A local AI then watches the best candidates
    and scores each one 0–10, with a title and a description.
@@ -33,8 +33,14 @@ The window walks you through four steps:
 
 Your voice is detected automatically, whether it is on its own audio track or
 mixed with the game. Say **"clipar agora"** while playing and the moment you just
-played becomes a clip, scored by the AI like the rest. Menus, maps and pause
-screens are left out.
+played becomes a clip, scored by the AI like the rest.
+
+**Menus are cut out.** For GTA 6, pause menus, the map, settings, loading and save
+screens are detected and taken out before the best moments are found, so a quick
+map check in the middle of a chase no longer splits it in two. They are cut out of
+the shorts too, exactly at their edges. The HUD, the weapon wheel, the phone, shops
+and minigames are gameplay and stay. Other games: menus only lower the score, until
+they get their own detector (`tools/menu_detector.py`, `config/games.json`).
 
 ## Run from source
 
@@ -72,20 +78,21 @@ behind.
 | ffmpeg (imageio-ffmpeg) | decoding, cutting, NVENC encoding |
 | Whisper (faster-whisper) | speech and its language |
 | CED (sherpa-onnx) | sounds: gunfire, engines, sirens, crashes, shouts |
-| SigLIP 2 (ONNX Runtime, DirectML) | what the picture shows |
+| SigLIP 2 (ONNX Runtime, DirectML) | what the picture shows; menus, maps and pause screens |
 | RapidOCR | text on screen ("A polícia está procurando você", subtitles…) |
 | Qwen3-VL-4B (llama.cpp) | the AI review of the best moments |
 | PySide6 | the window |
 
-Tuning lives in `config/moments.json` and `config/shorts.json`. The design notes
+Tuning lives in `config/moments.json` and `config/shorts.json`; the supported games in `config/games.json`. The design notes
 are in [`docs/ai-highlights/`](docs/ai-highlights/).
 
 ## Command line
 
 ```
-python find-moments.py recording.mp4          # table of the best moments
+python find-moments.py recording.mp4          # table of the best moments (--game other: no menu cuts)
 python make-short.py clip.mp4                 # one clip -> vertical short
 python -m pytest -q                           # tests
+python tools/menu_detector.py train|test      # build / score a game's menu detector from eval/ labels
 ```
 
 ## License

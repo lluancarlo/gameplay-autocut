@@ -14,6 +14,7 @@ import json
 import sys
 from pathlib import Path
 
+from src import games
 from src.moments import clock, find_moments
 
 
@@ -24,6 +25,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", help="Also write the moments and the hype curve to this file.")
     parser.add_argument("--track", type=int, default=0, help="Audio track with the game (default: 0).")
     parser.add_argument("--voice-track", type=int, help="Audio track with your microphone, if separate.")
+    parser.add_argument("--game", choices=[g.id for g in games.all_games()], default=games.default_id(),
+                        help="Which game it is (default: %(default)s). Menus are cut for games that support it.")
     parser.add_argument("--fresh", action="store_true", help="Ignore the cached analysis.")
     return parser
 
@@ -38,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     if not source.exists():
         raise SystemExit(f"No such file: {source}")
 
-    analysis = find_moments(source, track=args.track, voice_track=args.voice_track,
+    analysis = find_moments(source, track=args.track, voice_track=args.voice_track, game=args.game,
                             fresh=args.fresh, log=print)
     shown = [m for m in analysis.moments if m.score >= args.min_score]
     print("\n  #  score  start     end       length  label                 why")

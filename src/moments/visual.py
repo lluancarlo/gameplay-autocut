@@ -75,13 +75,16 @@ def novelty(per_second: np.ndarray, cfg: dict) -> np.ndarray:
     return signals.clip01((raw - base - cfg["floor"]) / cfg["span"])
 
 
-def build(emb: Embeddings, bank: concepts.Bank, n: int, cfg: dict, describe: dict[str, str]) -> Visual:
+def build(emb: Embeddings, bank: concepts.Bank, n: int, cfg: dict, describe: dict[str, str],
+          menus: bool = True) -> Visual:
+    """`menus=False` when a menu detector has already taken the menus out (timeline.py): the zero-shot
+    menu score would then only mistake the weapon wheel or a shop for one, so it is left at zero."""
     logits = per_second_logits(emb, bank, n)
     events = [name for name in bank.names if bank.kinds.get(name) == "event"]
     rel = {name: relative(logits[name], cfg["concepts"]) for name in events}
     menu_names = [name for name in bank.names if bank.kinds.get(name) == "suppress"]
     neutral = [name for name in bank.names if bank.kinds.get(name) == "neutral"]
-    if menu_names:
+    if menu_names and menus:
         margin = np.max([logits[m] for m in menu_names], axis=0)
         if neutral:
             margin = margin - np.max([logits[o] for o in neutral], axis=0)

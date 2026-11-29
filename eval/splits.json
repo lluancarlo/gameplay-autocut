@@ -3,10 +3,28 @@
   "_doc": "Which split each recording belongs to. Assigned once, never moved. Paths are relative to the repo root (or absolute); the videos themselves are never committed. See docs/ai-highlights/DATASET_RESEARCH.md section 4.2.",
   "recordings": {
     "gta6-sample-01": {
-      "path": "GTA-6.mp4",
+      "path": "C:/Users/luan_/Downloads/gta-test.mp4",
       "game": "gta6",
       "split": "tune",
       "note": "Pre-cut GTA VI session, 15:32, single audio track (game audio only, no player mic). Example recording until the P1 footage (The Finals) exists."
+    },
+    "gta6-menus-01": {
+      "path": "C:/Users/luan_/Downloads/menu.mp4",
+      "game": "gta6",
+      "split": "train",
+      "note": "Pause, then 3 min of map; gameplay with weapon wheel (09:01), clothing shop (13:00-20:20), phone (21:56); map at 09:16 and 20:46."
+    },
+    "gta6-menus-02": {
+      "path": "C:/Users/luan_/Downloads/menu-2.mp4",
+      "game": "gta6",
+      "split": "train",
+      "note": "Driving, a quick map + pause (00:45-01:23), gameplay at a gas station, then pause and settings to the end."
+    },
+    "gta6-menus-03": {
+      "path": "C:/Users/luan_/Downloads/menu-3.mp4",
+      "game": "gta6",
+      "split": "train",
+      "note": "Loading screen, 3 s of gameplay, then every menu page (English UI): brief, progress, help, settings, game, map."
     }
   }
 }

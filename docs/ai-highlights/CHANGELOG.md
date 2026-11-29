@@ -5,6 +5,42 @@ no application code, dependency or model has changed.
 
 ---
 
+## Revision 11 — 2026-11-29 — menus cut out (GTA 6), game picker
+
+Asked by the user: a quick pause or map check in the middle of the action must not stop the software from seeing
+it as one good moment. Decisions: on by default; the game is picked in step 1 (GTA 6 / Other game); games without
+a detector keep the zero-shot menu score as before; menus up to 60 s are joined over, longer ones are walls; the
+short cuts exactly at the menu. What counts as a menu: pause (every tab), map, settings, loading and save screens
+and their fades. HUD, weapon wheel, car options, phone, shops and minigames are gameplay.
+
+- **Menu detector** (`src/moments/menus.py`, `tools/menu_detector.py`, `config/menus/gta6.npz`, 4.6 KB): logistic
+  regression on the SigLIP 2 frame embeddings already computed (no extra analysis time), median per second,
+  hysteresis (enter 0.8, stay 0.5), min 1 s, gaps ≤ 2 s filled. Trained on three menu recordings (train split,
+  menu labels drawn at 1 frame/s); regularisation chosen by leave-one-recording-out at ≥ 99 % precision.
+  **Held-out `gta6-sample-01`: precision 100 %, recall 98.6 %, 8/8 menu spans, 0 s of gameplay cut** (edges ±1 s
+  not scored). The zero-shot score it replaces: 68 % / 73.6 % precision — it took the weapon wheel and the car
+  options for menus. Labels are drafts (claude-draft) until reviewed.
+- **Gameplay timeline** (`src/moments/timeline.py`): menu seconds are taken out before baselines, smoothing,
+  peaks, windows, onset and lead-in; moments are mapped back afterwards. The models still run on the whole
+  recording (caches unchanged); their per-second outputs, words, OCR events, markers and frame embeddings are
+  condensed. Novelty is zeroed for 3 s after each join, and the first second after a menu takes the lower of its
+  neighbours on every curve: the menu closing (blurred fade, unpause swoosh) read as "much louder than usual" and
+  made peaks of its own.
+- **AI review**: frames only from the gameplay pieces, seconds counted in gameplay, answers mapped back through
+  the pieces; the cache key names the menus inside a clip, and other games get their own cache file. The game
+  name comes from `config/games.json` (`judge.game` removed from moments.json).
+- **Shorts**: menus inside a clip are cut exactly at their edges, then dead seconds inside each piece; the teaser
+  is never a menu second. Step 3 skips menus while looping and draws them grey on the range bar; lengths count
+  gameplay only.
+- **Evaluation**: new metric `menu_in_top10_s` (labelled menu seconds left in the top-10 shorts); predictions
+  record the menus each one cuts.
+- **Measured on `gta6-sample-01`** (draft labels, one recording: indicative only), menus kept vs cut:
+  p@5 20 % → 40 %, nDCG@10 0.27 → 0.33, recall 40 % → 40 %, menu left in the top 10 19.5 s → 2 s, suggestions
+  peaking inside menus 7.7/h → 0, 11 → 7 moments. The clip at 04:28 with a 12 s map check inside was reviewed
+  3/10 ("Quase quebrou o quadriciclo", 9 s of map on screen) and is now 8/10 ("Pegou na água e fugiu de moto",
+  35 s of gameplay, the map cut). The two pauses at 08:36/08:55 and the map at 12:45 no longer create moments
+  of their own. Remaining: 2 s of pause at 15:12 (the detector starts the last span 2 s late).
+
 ## Revision 10 — 2026-11-23 — clean audio, jump cuts; where the time goes
 
 **Shorts** (`src/composer.py`, `config/shorts.json`):

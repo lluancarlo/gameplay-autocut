@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "_note": "The games Gameplay AutoCut knows, picked in step 1. `name` is shown in the window; `judge_name` is what the AI review is told the game is; `menus` names the menu detector in config/menus/<menus>.npz (built by tools/menu_detector.py), or null when there is none yet -- then menus are only pushed down in the score, as before. A new game is one entry here plus, once trained, its detector file.",
+  "default": "gta6",
+  "games": {
+    "gta6": {"name": "GTA 6", "judge_name": "GTA 6", "menus": "gta6"},
+    "other": {"name": "Other game", "judge_name": "video game", "menus": null}
+  }
+}

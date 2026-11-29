@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "recording": "gta6-menus-03",
+  "status": "draft",
+  "annotator": "claude-draft",
+  "method": "Menu labels only (no moments). Drawn 2026-11-29 from 1-frame-per-second contact sheets around every menu edge. Rule: pause menu (every tab), map, settings, loading and save screens and the fades between them are non-gameplay; HUD, weapon wheel, car options, phone, shops and minigames are gameplay. Bounds +-1 s.",
+  "duration": 818.14,
+  "reviewed_spans": [
+    [
+      0,
+      818.14
+    ]
+  ],
+  "non_gameplay": [
+    [
+      0,
+      9
+    ],
+    [
+      12,
+      818.14
+    ]
+  ],
+  "moments": []
+}

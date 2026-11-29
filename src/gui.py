@@ -329,9 +329,9 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(index)
         self.header.set_current(index)
 
-    def _analyse(self, source, voice) -> None:
+    def _analyse(self, source, voice, game) -> None:
         self._go(1)
-        self.analyse_step.start(source, voice)
+        self.analyse_step.start(source, voice, game)
 
     def _pick(self, analysis) -> None:
         self.pick_step.show_analysis(analysis)

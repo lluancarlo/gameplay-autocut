@@ -8,12 +8,13 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .. import config, video_io
+from .. import config, games, video_io
 from ..config import DATA_DIR
 from ..pipeline import Span
-from . import audio, concepts, judge, labels, motion, ocr, signals, sounds, speech, vision, visual, voice
+from . import audio, concepts, judge, labels, menus, motion, ocr, signals, sounds, speech, vision, visual, voice
 from .labels import UNLABELLED, Evidence
 from .speech import Word
+from .timeline import Timeline
 
 REASONS = {"loudness": "loud", "speech": "fast speech", "novelty": "sudden change on screen", "text": "text on screen"}
 # Sound groups whose curve is "how far above this recording's usual level", like `action`.
@@ -58,11 +59,14 @@ class Analysis:
     player_words: list = field(default_factory=list)   # the player's words, for captions
     subtitles: list = field(default_factory=list)      # the game's on-screen subtitles (OCR), for captions
     markers: list = field(default_factory=list)        # "clipar agora" markers [{"t", "end"}]
+    menus: list = field(default_factory=list)          # [start, end) seconds taken out as menus; cut from the shorts
+    game: str = ""                                     # the config/games.json id the recording was analysed as
 
     def to_json(self) -> dict:
         return {"path": str(self.path), "duration": self.duration, "language": self.language,
                 "moments": [asdict(m) for m in self.moments], "curve": self.curve, "vision": self.vision,
-                "voice": self.voice, "review": self.review}
+                "voice": self.voice, "review": self.review,
+                "menus": self.menus, "game": self.game}
 
 
 def clock(seconds: float) -> str:
@@ -119,8 +123,10 @@ def _label(moment: Moment, ctx, motion_summary: dict | None = None) -> None:
     moment.explanation = labels.explain(moment.label, moment.label2, moment.evidence, supporting)
 
 
-def _visual(seen, n: int, cfg: dict, log):
-    """Concept, novelty and menu curves from the embeddings, or None (sound-only analysis)."""
+def _visual(seen, n: int, cfg: dict, log, zero_shot_menus: bool = True):
+    """Concept, novelty and menu curves from the embeddings, or None (sound-only analysis).
+
+    `zero_shot_menus=False` when a menu detector already took the menus out: no menu curve then."""
     if seen is None or "visual" not in cfg:
         return None
     try:
@@ -130,7 +136,7 @@ def _visual(seen, n: int, cfg: dict, log):
         return None
     events = json.loads((config.CONFIG_DIR / "events.json").read_text(encoding="utf-8"))["concepts"]
     describe = {name: entry["prompts"][0] for name, entry in events.items()}
-    return visual.build(seen, bank, n, cfg["visual"], describe)
+    return visual.build(seen, bank, n, cfg["visual"], describe, menus=zero_shot_menus)
 
 
 def _onset(start: float, end: float, peak: int, activity: np.ndarray, clip: dict) -> tuple[float, float]:
@@ -244,15 +250,18 @@ def _lead_in(moment: Moment, vis, cfg: dict, n: int) -> bool:
     return True
 
 
-def _dedupe(moments: list[Moment], per_second: np.ndarray, cfg: dict) -> list[Moment]:
-    """Merge same-label moments that nearly touch, and drop same-label ones that look the same."""
+def _dedupe(moments: list[Moment], per_second: np.ndarray, cfg: dict, tl: Timeline | None = None) -> list[Moment]:
+    """Merge same-label moments that nearly touch, and drop same-label ones that look the same.
+
+    Two moments either side of a wall (a long menu, timeline.py) are never merged."""
     vcfg, longest = cfg["visual"], cfg["clip"]["max"]
     ordered = sorted(moments, key=lambda m: m.start)
     merged: list[Moment] = []
     for moment in ordered:
         last = merged[-1] if merged else None
         if (last is not None and last.label == moment.label and moment.label != UNLABELLED
-                and moment.start - last.end < vcfg["merge_gap_s"] and moment.end - last.start <= longest):
+                and moment.start - last.end < vcfg["merge_gap_s"] and moment.end - last.start <= longest
+                and not (tl is not None and tl.crosses_wall(last.start, moment.end))):
             keep = last if last.score >= moment.score else moment
             merged[-1] = Moment(last.start, moment.end, keep.peak, max(last.score, moment.score),
                                 list(dict.fromkeys(last.reasons + moment.reasons)))
@@ -275,8 +284,11 @@ def _dedupe(moments: list[Moment], per_second: np.ndarray, cfg: dict) -> list[Mo
     return kept
 
 
-def _motion(path: Path, moments: list[Moment], ctx, log, span: Span, cancel) -> None:
-    """Optical flow on the strongest moments; motion becomes evidence and the labels are redone with it."""
+def _motion(path: Path, moments: list[Moment], ctx, log, span: Span, cancel, tl: Timeline) -> None:
+    """Optical flow on the strongest moments; motion becomes evidence and the labels are redone with it.
+
+    The moments are on the gameplay timeline; the flow is measured on the recording, over the longest
+    stretch of the moment that is gameplay (a map has no motion worth knowing)."""
     mcfg = ctx.cfg["visual"]["motion"]
     top = sorted(moments, key=lambda m: -m.score)[: int(mcfg["top"])]
     if not top:
@@ -289,8 +301,12 @@ def _motion(path: Path, moments: list[Moment], ctx, log, span: Span, cancel) -> 
     log(f"   🌊 Measuring motion in the top {len(top)} moments…")
     for index, moment in enumerate(top, start=1):
         cancel.check()
+        pieces = tl.pieces(tl.to_real(moment.start), tl.to_real(moment.end, end=True))
+        if not pieces:
+            continue
+        start, end = max(pieces, key=lambda p: p[1] - p[0])
         try:
-            measured = motion.window(path, moment.start, moment.end, float(mcfg["fps"]), aspect, cancel).summary()
+            measured = motion.window(path, start, end, float(mcfg["fps"]), aspect, cancel).summary()
         except video_io.Cancelled:
             raise
         except Exception as error:  # noqa: BLE001 -- motion is extra evidence, never a reason to fail
@@ -301,9 +317,20 @@ def _motion(path: Path, moments: list[Moment], ctx, log, span: Span, cancel) -> 
         span.at(index / len(top))
 
 
-def _screen(path: Path, duration: float, cache: Path, cfg: dict, words, curves, vis, menu_runs, n: int, log,
-            span: Span, cancel):
-    """OCR where it pays: seconds with speech (subtitles) and around the action (police notifications)."""
+def _busy(curves: dict, vis, m: int) -> np.ndarray:
+    """Seconds where something is going on: where on-screen notifications are worth reading."""
+    names = [k for k in ("action", "vehicle", "siren", "crash") if k in curves]
+    busy = np.max([curves[k] for k in names], axis=0) >= 0.3 if names else np.zeros(m, dtype=bool)
+    if vis is not None:
+        busy = busy | (vis.vision >= 0.3)
+    return busy
+
+
+def _screen(path: Path, duration: float, cache: Path, cfg: dict, words, busy: np.ndarray, skip: np.ndarray, n: int,
+            log, span: Span, cancel):
+    """OCR where it pays: seconds with speech (subtitles) and around the action (police notifications).
+
+    Real time throughout: `busy` and `skip` (menu seconds, never read) are per second of the recording."""
     ocfg = cfg.get("ocr", {})
     if not ocfg.get("enabled", False):
         return None
@@ -315,14 +342,10 @@ def _screen(path: Path, duration: float, cache: Path, cfg: dict, words, curves, 
         for word in words:
             t = int(word.start)
             want[max(0, t - 1):min(n, t + 2)] = True
-        names = [k for k in ("action", "vehicle", "siren", "crash") if k in curves]
-        busy = np.max([curves[k] for k in names], axis=0) >= 0.3 if names else np.zeros(n, dtype=bool)
-        if vis is not None:
-            busy |= vis.vision >= 0.3
         reach = int(ocfg["around_action_s"])
         for t in np.flatnonzero(busy):
             want[max(0, t - reach):min(n, t + reach + 1)] = True
-        found = ocr.scan(path, duration, ocfg, menu_runs, want, log=log, progress=span.counting(), cancel=cancel)
+        found = ocr.scan(path, duration, ocfg, skip, want, log=log, progress=span.counting(), cancel=cancel)
         ocr.save(cache, found)
         return found
     except video_io.Cancelled:
@@ -350,8 +373,10 @@ def _chase_start(start: float, end: float, peak: int, wanted: list[float], clip:
     return min(start, begin) if end - begin <= clip["max"] else start
 
 
-def _marked(mark: dict, curve, activity, menu_runs, words, cfg: dict, vis) -> Moment | None:
-    """The clip before a "clipar agora": it ends just before the phrase, and starts where the action does."""
+def _marked(mark: dict, curve, activity, menu_runs, words, cfg: dict, vis, tl: Timeline | None = None) -> Moment | None:
+    """The clip before a "clipar agora": it ends just before the phrase, and starts where the action does.
+
+    Everything here is on the gameplay timeline, `mark["t"]` included."""
     clip, mcfg = cfg["clip"], cfg["markers"]
     end = max(0.0, mark["t"] - 0.3)
     peak = max(0, min(len(curve) - 1, int(end) - 1))
@@ -359,6 +384,8 @@ def _marked(mark: dict, curve, activity, menu_runs, words, cfg: dict, vis) -> Mo
                         dict(clip, onset=dict(clip["onset"], lookback_s=mcfg["lookback_s"])))
     if vis is not None:
         start, end = _avoid_menus(start, end, peak, menu_runs, clip)
+    if tl is not None:
+        start, end = tl.clamp(start, end, peak)
     start, end = _snap(start, end, words)
     end = min(end, mark["t"] - 0.3)
     if end - start < 3:
@@ -487,11 +514,68 @@ def fuse(curves: dict[str, np.ndarray], cfg: dict,
     return signals.smooth(signals.clip01(combined), cfg["smooth_sigma"]), shares
 
 
+def _menus(seen, n: int, game: games.Game, cfg: dict, log) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """(per-second probability, menu mask) from the game's menu detector; (None, None) when there is none.
+
+    Without one the zero-shot menu score keeps doing what it did before menus were removed: pushing the score
+    down and keeping clip edges off menus."""
+    mcfg = cfg.get("menus", {})
+    if seen is None or not game.menus or not mcfg.get("enabled", True):
+        return None, None
+    try:
+        detector = menus.load(game.menus)
+    except menus.DetectorMismatch as error:
+        log(f"   ⚠️  Menus not removed: {error}")
+        return None, None
+    if detector is None:
+        log(f"   ⚠️  Menus not removed: no menu detector for {game.name} in this build")
+        return None, None
+    return menus.detect(seen, n, detector, mcfg)
+
+
+def _bridge_joins(curves: dict[str, np.ndarray], joins: list[int]) -> None:
+    """The first second after a menu is the menu closing -- a blurred picture fading back, the game's
+    sound returning with the unpause swoosh -- and every detector reads it as "louder than usual" or
+    "something on screen". It takes the lower of its neighbours' values, so it never makes a peak alone."""
+    for curve in curves.values():
+        for j in joins:
+            if 0 <= j < len(curve):
+                around = [curve[k] for k in (j - 1, j + 1) if 0 <= k < len(curve)]
+                if around:
+                    curve[j] = min(curve[j], min(around))
+
+
+def _to_real(moment: Moment, tl: Timeline) -> None:
+    """A moment found on the gameplay timeline, moved onto the recording. A bound at a join stays on the
+    gameplay side of the menu: the start after it, the end before it."""
+    if not tl.cut:
+        return
+    moment.start = round(tl.to_real(moment.start), 2)
+    moment.end = round(tl.to_real(moment.end, end=True), 2)
+    moment.peak = float(tl.to_real(moment.peak))
+    for evidence in moment.evidence:
+        evidence.at = round(tl.to_real(evidence.at), 2)
+
+
+def _settle(moment: Moment, tl: Timeline) -> None:
+    """After the real-time edits (AI review, shot changes): never across a long menu, never opening or
+    closing on a menu second."""
+    if not tl.cut:
+        return
+    moment.start, moment.end = tl.clamp_real(moment.start, moment.end, moment.peak)
+    for a, b in tl.menus:
+        if a <= moment.start < b:
+            moment.start = float(b)
+        if a < moment.end <= b:
+            moment.end = float(a)
+
+
 def find_moments(
     path: Path,
     *,
     track: int = 0,
     voice_track: int | None = None,
+    game: str | None = None,
     log=_ignore,
     progress=_ignore,
     cancel: video_io.Canceller | None = None,
@@ -500,16 +584,22 @@ def find_moments(
 ) -> Analysis:
     """Find the best moments of a recording.
 
-    Order: sound -> speech -> picture (+ menus) -> text on screen (only where
+    Order: sound -> speech -> picture -> menus -> text on screen (only where
     someone speaks or something happens) -> whose voice it is -> curves ->
     candidates -> labels -> motion -> AI review. `review_skip` (a
     threading.Event) ends the AI review early and keeps what it has.
+
+    `game` is an id from config/games.json (None: the default game). For a game
+    with a menu detector, the menu seconds are taken out first and the moments
+    are found on the gameplay timeline (timeline.py), then moved back onto the
+    recording: a quick map check no longer splits the action around it.
     """
     cfg = config.load("moments")
+    profile = games.get(game)
     cancel = cancel or video_io.Canceller()
     whole = Span(progress)
 
-    log(f"🎮 {path.name}")
+    log(f"🎮 {path.name} · {profile.name}")
     samples = audio.load(path, track, cancel)
     duration = len(samples) / audio.SAMPLE_RATE
     n = int(np.ceil(duration))
@@ -535,26 +625,47 @@ def find_moments(
         reaction_tags = _sounds(voice_samples, cache / "voice", log, whole.slice(0.22, 0.27), cancel)
     language, words, marks = _speech(voice_samples, cache, log, whole.slice(0.27, 0.55), cancel)
     seen = _vision(path, duration, cache, cfg.get("vision", {}), log, whole.slice(0.55, 0.72), cancel)
-    vis = _visual(seen, n, cfg, log)
+
+    # -- the gameplay timeline: everything below works on it until the moments are moved back -----------
+    menu_prob, menu_mask = _menus(seen, n, profile, cfg, log)
+    tl = Timeline.build(n, menu_mask, float(cfg.get("menus", {}).get("join_max_s", 60)))
+    m = tl.m
+    if m == 0:   # nothing but menus: nothing to clip
+        log("   🗺️  The whole recording is menus and maps: no moments")
+        whole.done()
+        return Analysis(path, duration, language, [], [0.0] * n, cache, {"menu": menu_mask.astype(float).tolist()},
+                        None, markers=marks, menus=[[a, b] for a, b in tl.menus], game=profile.id)
+    if tl.cut:
+        log(f"   🗺️  {clock(n - m)} of menus and maps taken out ({len(tl.menus)} times"
+            + (f", {len(tl.long_menus)} longer than {cfg['menus']['join_max_s']:g} s" if tl.long_menus else "")
+            + ")")
+    g_seen = tl.embeddings(seen)
+    vis = _visual(g_seen, m, cfg, log, zero_shot_menus=menu_mask is None) if m else None
+    if vis is not None:
+        for join in tl.joins:   # the picture jumps where a menu was taken out: that is not news
+            vis.novelty[join:join + 3] = 0.0
 
     groups = {name: sounds.group(reaction_tags if name == "reaction" else tagged, names)
               for name, names in cfg["sound_groups"].items()}
     groups = {name: _fit(probs, names, n) for name, (probs, names) in groups.items()}
+    groups = {name: (tl.condense(probs), tl.condense(names)) for name, (probs, names) in groups.items()}
     action = np.maximum(groups["gunfire"][0], groups["explosion"][0])
     action_labels = [g if a >= e else x for a, e, g, x in
                      zip(groups["gunfire"][0], groups["explosion"][0], groups["gunfire"][1], groups["explosion"][1])]
     curves = {
-        "loudness": signals.loudness(signals.loudness_db(voice_samples, n), cfg["loudness"]),
+        "loudness": signals.loudness(tl.condense(signals.loudness_db(voice_samples, n)), cfg["loudness"]),
         "reaction": signals.reaction(groups["reaction"][0], cfg["reaction"]),
         "action": signals.action(action, cfg["action"]),
     }
     for name in RELATIVE_GROUPS:
         curves[name] = signals.action(groups[name][0], cfg["action"])
-    menu_runs = np.zeros(n)
-    if vis is not None:
+    menu_runs = np.zeros(m)
+    if vis is not None and menu_mask is None:
         menu_runs = _runs(vis.menu >= cfg["visual"]["menu_run"]["level"], int(cfg["visual"]["menu_run"]["seconds"]))
 
-    screen = _screen(path, duration, cache, cfg, words, curves, vis, menu_runs, n, log, whole.slice(0.72, 0.8), cancel)
+    skip = menu_mask if menu_mask is not None else tl.expand(menu_runs)
+    screen = _screen(path, duration, cache, cfg, words, tl.expand(_busy(curves, vis, m), False), skip, n, log,
+                     whole.slice(0.72, 0.8), cancel)
     if voice_track is not None:
         heard = voice.Voice("track", voice_track, player_words=list(words),
                             detail=f"your microphone, on track {voice_track + 1}")
@@ -563,23 +674,27 @@ def find_moments(
         heard = voice.attribute(words, subtitles, cfg["voice"])
     log(f"   🎙️  Voice: {heard.detail}")
 
+    g_words = tl.words(words)
+    g_player = tl.words(heard.player_words)
     hits: list = []
     phrases = {p: w for lang in cfg["keywords"].values() for p, w in lang.items()}
-    if heard.player_words:
-        curves["speech"] = signals.speech(heard.player_words, n, cfg["speech"])
-        curves["keywords"], hits = signals.keywords(heard.player_words, n, phrases)
+    if g_player:
+        curves["speech"] = signals.speech(g_player, m, cfg["speech"])
+        curves["keywords"], hits = signals.keywords(g_player, m, phrases)
     if heard.mode == "none":
         curves["reaction"] = curves["reaction"] * cfg["voice"]["no_voice_reaction"]
-    text_events = screen.events if screen is not None else []
+    text_events = tl.events(screen.events) if screen is not None else []
     if text_events:
-        curves["text"] = _text_curve(text_events, n, ("achievement", "failure", "escaped"))
+        curves["text"] = _text_curve(text_events, m, ("achievement", "failure", "escaped"))
 
     suppress = None
     if vis is not None:
         curves["vision"] = vis.vision
         curves["novelty"] = vis.novelty * (1 - vis.menu)
-        suppress = cfg["visual"]["suppress"] * vis.menu
-    curve, shares = fuse(curves, cfg, suppress)
+        if menu_mask is None:
+            suppress = cfg["visual"]["suppress"] * vis.menu
+    _bridge_joins(curves, tl.joins)
+    curve, shares = fuse(curves, cfg, suppress) if m else (np.zeros(0), {})
     sound_labels = {"reaction": groups["reaction"][1], "action": action_labels,
                     **{name: groups[name][1] for name in RELATIVE_GROUPS}}
     if vis is not None:
@@ -590,46 +705,51 @@ def find_moments(
                           text_events=text_events)
 
     onset_names = [k for k in cfg["clip"]["onset"]["signals"] if k in curves]
-    activity = np.max([curves[k] for k in onset_names], axis=0) if onset_names else np.zeros(n)
+    activity = np.max([curves[k] for k in onset_names], axis=0) if onset_names and m else np.zeros(m)
     wanted = [e["t"] for e in text_events if e["kind"] == "wanted"]
     candidates = []
     skipped = 0
-    for peak in _peaks(curve, cfg["peaks"]["min_gap"], cfg["peaks"]["floor"]):
+    for peak in _peaks(curve, cfg["peaks"]["min_gap"], cfg["peaks"]["floor"]) if m else []:
         if vis is not None and vis.menu[peak] >= cfg["visual"]["skip_menu_peaks"]:
             skipped += 1
-            continue  # a menu, map or pause screen, however loud
+            continue  # a menu, map or pause screen, however loud (games without a menu detector)
         start, end = _onset(*_window(curve, peak, cfg["clip"]), peak, activity, cfg["clip"])
         start = _chase_start(start, end, peak, wanted, cfg["clip"])
         if vis is not None:
             start, end = _avoid_menus(start, end, peak, menu_runs, cfg["clip"])
-            if end - start < cfg["clip"]["min"] * 0.8:
-                skipped += 1
-                continue  # squeezed between menus: too short to be worth a short
-        start, end = _snap(start, end, words)
+        start, end = tl.clamp(start, end, peak)
+        if vis is not None and end - start < cfg["clip"]["min"] * 0.8:
+            skipped += 1
+            continue  # squeezed between menus: too short to be worth a short
+        start, end = _snap(start, end, g_words)
         score = round(100 * min(1.0, curve[peak] / cfg["peaks"]["full_score"]))
         moment = Moment(start, end, float(peak), score, _reasons(curves, shares, peak, sound_labels, hits))
         _label(moment, ctx)
         candidates.append(moment)
 
+    said: dict[int, float] = {}   # id(moment) -> the real second "clipar agora" was said
     for mark in marks:
-        moment = _marked(mark, curve, activity, menu_runs, words, cfg, vis)
+        moment = (_marked(dict(mark, t=tl.to_gameplay(mark["t"])), curve, activity, menu_runs, g_words, cfg, vis, tl)
+                  if m else None)
         if moment is not None:
+            said[id(moment)] = mark["t"]
             moment.reasons = ['said "clipar agora"'] + _reasons(curves, shares, int(moment.peak), sound_labels, hits)
             _label(moment, ctx)
             candidates.append(moment)
 
     moments: list[Moment] = []
     # A moment the player marked always survives an overlap; then the strongest wins.
-    for moment in sorted(candidates, key=lambda m: (m.marked is None, -m.score)):
-        if all(moment.end <= m.start or moment.start >= m.end for m in moments):
+    for moment in sorted(candidates, key=lambda c: (c.marked is None, -c.score)):
+        if all(moment.end <= k.start or moment.start >= k.end for k in moments):
             moments.append(moment)
     if vis is not None:
-        moments = _dedupe(moments, seen.per_second(n), cfg)
+        moments = _dedupe(moments, g_seen.per_second(m), cfg, tl)
         for moment in moments:
             _label(moment, ctx)
             if _lead_in(moment, vis, cfg, len(curve)):
+                moment.start, moment.end = tl.clamp(moment.start, moment.end, moment.peak)
                 _label(moment, ctx)
-        _motion(path, moments, ctx, log, whole.slice(0.8, 0.84), cancel)
+        _motion(path, moments, ctx, log, whole.slice(0.8, 0.84), cancel, tl)
     escaped = [e["t"] for e in text_events if e["kind"] == "escaped"]
     for moment in moments:
         moment.detector_score = moment.score
@@ -637,9 +757,17 @@ def find_moments(
             moment.label, moment.label2 = "vehicle", "escape"
             moment.explanation = labels.explain(moment.label, moment.label2, moment.evidence)
 
+    # -- back on the recording ------------------------------------------------------------------------
+    for moment in moments:
+        _to_real(moment, tl)
+        if id(moment) in said:
+            moment.marked = said[id(moment)]
+
     review = None
     if cfg.get("judge", {}).get("enabled", False) and moments:
-        review = judge.review(path, duration, moments, heard, screen, cfg["judge"], cache, log=log,
+        jcfg = dict(cfg["judge"], game=profile.judge_name,
+                    cache_tag="" if profile.id == games.default_id() else f"-{profile.id}")
+        review = judge.review(path, duration, moments, heard, screen, jcfg, cache, menus=tl.menus, log=log,
                               progress=whole.slice(0.84, 0.995).counting(), cancel=cancel, skip=review_skip)
     if seen is not None:
         cuts = visual.scene_cuts(seen, cfg["clip"]["scene_cut"]["threshold"])
@@ -648,20 +776,26 @@ def find_moments(
     for moment in moments:
         if moment.marked is not None:
             moment.end = min(moment.end, moment.marked - 0.3)
-    moments.sort(key=lambda m: -m.score)   # marked moments are always kept, ranked like the rest
+        _settle(moment, tl)
+    moments.sort(key=lambda k: -k.score)   # marked moments are always kept, ranked like the rest
     whole.done()
     log(f"   ✨ {len(moments)} moments")
-    shown = {k: v.round(4).tolist() for k, v in curves.items()}
+
+    shown = {k: tl.expand(v).round(4).tolist() for k, v in curves.items()}
     summary = None
     if seen is not None:
         summary = {"frames": seen.frames, "fps": seen.fps, "provider": seen.provider, "seconds": round(seen.seconds, 1)}
-    if vis is not None:
+    if menu_mask is not None:
+        shown["menu"] = menu_mask.astype(float).tolist()
+        summary.update(menu_seconds=int(menu_mask.sum()), menu_skipped=skipped, menus_cut=len(tl.menus),
+                       menu_detector=profile.menus)
+    elif vis is not None:
         shown["menu"] = vis.menu.round(3).tolist()
         summary["menu_seconds"] = int((vis.menu >= 0.5).sum())
         summary["menu_skipped"] = skipped
     if screen is not None and summary is not None:
         summary["text_events"] = len(text_events)
     subtitles = [l for l in screen.lines if l["zone"] == "subtitle"] if screen is not None else []
-    return Analysis(path, duration, language, moments, curve.round(4).tolist(), cache, shown, summary,
+    return Analysis(path, duration, language, moments, tl.expand(curve).round(4).tolist(), cache, shown, summary,
                     voice=heard.summary(), review=review, player_words=list(heard.player_words),
-                    subtitles=subtitles, markers=marks)
+                    subtitles=subtitles, markers=marks, menus=[[a, b] for a, b in tl.menus], game=profile.id)

@@ -21,13 +21,15 @@ from PySide6.QtWidgets import (
     QSizePolicy, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
-from . import pipeline, shorts, video_io
+from . import games, pipeline, shorts, video_io
 from .gui import APP_NAME, Worker, ZoomBar, default_output, default_source, same, settings_file
 from .moments import Analysis, clock, find_moments
 from .moments.audio import track_count
 from .moments.labels import ICONS, UNLABELLED
+from .moments.timeline import subtract
 
 ACCENT = QColor("#24a148")
+MENU_GREY = QColor(128, 128, 128, 200)   # menus, maps and pause screens: cut out of the shorts
 CONTEXT_S = 15
 THUMB = QSize(240, 135)
 PREVIEW = QSize(270, 480)
@@ -92,6 +94,7 @@ class Prefs:
         self.register("app/source_dir", str(default_source()), legacy="moments/source_dir")
         self.register("app/dest", str(default_output()))
         self.register("app/min_score", 30, int)
+        self.register("app/game", games.default_id())
         for key, legacy, value, cast in (
             ("zoom", "short/zoom", framing.zoom, float), ("offset_y", "short/offset_y", framing.offset_y, int),
             ("opacity", "short/opacity", framing.opacity, float), ("blur", "short/blur", framing.blur_sigma, float),
@@ -264,7 +267,7 @@ class StepHeader(QWidget):
 class SelectStep(Step):
     """Step 1: choose the long recording."""
 
-    chosen = Signal(object, object)  # Path, voice track or None
+    chosen = Signal(object, object, object)  # Path, voice track or None, game id
 
     def __init__(self, prefs: Prefs) -> None:
         super().__init__()
@@ -304,6 +307,27 @@ class SelectStep(Step):
         self.info_label = QLabel()
         self.info_label.setStyleSheet("color: palette(mid);")
         inner.addWidget(self.info_label)
+
+        game_row = QHBoxLayout()
+        game_label = QLabel("Game:")
+        game_row.addWidget(game_label)
+        self.game_combo = QComboBox()
+        for game in games.all_games():
+            self.game_combo.addItem(game.name, game.id)
+        saved = self.game_combo.findData(self.prefs.get("app/game"))
+        self.game_combo.setCurrentIndex(max(0, saved))
+        self.game_combo.setToolTip("For a supported game, menus, maps and pause screens are cut out before the "
+                                   "best moments are found, and out of the shorts. Other games: they only lower "
+                                   "the score.")
+        self.game_combo.currentIndexChanged.connect(self._game_changed)
+        game_row.addWidget(self.game_combo)
+        game_row.addStretch(1)
+        inner.addLayout(game_row)
+        self.game_note = QLabel()
+        self.game_note.setWordWrap(True)
+        self.game_note.setStyleSheet("color: palette(mid);")
+        inner.addWidget(self.game_note)
+        self._game_changed()
 
         voice_note = QLabel("Your voice is found automatically — on its own audio track, or mixed with the "
                             "game (Gameplay AutoCut tells your Portuguese from the game's English).")
@@ -359,9 +383,18 @@ class SelectStep(Step):
         self.info_label.setText(f"{info.width}×{info.height} · {info.fps:.0f} fps · {clock(info.duration)} · {audio}")
         self.next_button.setEnabled(True)
 
+    def game(self) -> str:
+        return self.game_combo.currentData() or games.default_id()
+
+    def _game_changed(self, *_ignored) -> None:
+        game = games.get(self.game())
+        self.prefs.set("app/game", game.id)
+        self.game_note.setText("Menus, maps and pause screens are cut out automatically." if game.menus else
+                               "Menus are not cut for this game yet; they only lower the score.")
+
     def _next(self) -> None:
         if self.source is not None:
-            self.chosen.emit(self.source, None)  # None: the voice track is detected
+            self.chosen.emit(self.source, None, self.game())  # None: the voice track is detected
 
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasUrls():
@@ -436,7 +469,7 @@ class AnalyseStep(Step):
         outer.addLayout(centre)
         outer.addStretch(2)
 
-    def start(self, source: Path, voice: int | None) -> None:
+    def start(self, source: Path, voice: int | None, game: str | None = None) -> None:
         self.file_label.setText(source.name)
         self.log.clear()
         self.status.setText("Starting…")
@@ -451,7 +484,7 @@ class AnalyseStep(Step):
 
         def job(log, progress):
             span = pipeline.Span(progress)
-            analysis = find_moments(source, voice_track=voice, log=log, review_skip=skip,
+            analysis = find_moments(source, voice_track=voice, game=game, log=log, review_skip=skip,
                                     progress=span.slice(0, 0.95).counting(), cancel=cancel)
             thumbs = span.slice(0.95, 1)
             if analysis.moments:
@@ -568,10 +601,12 @@ class RangeBar(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click or drag to play from that point. Use the Start / End buttons to trim.")
         self.low, self.high, self.start, self.end, self.playhead = 0.0, 1.0, 0.0, 1.0, 0.0
+        self.menus: list = []   # [start, end) seconds that are cut: drawn grey, skipped while playing
         self._dragging = False
 
-    def set_range(self, low: float, high: float, start: float, end: float) -> None:
+    def set_range(self, low: float, high: float, start: float, end: float, menus: list | None = None) -> None:
         self.low, self.high, self.start, self.end = low, high, start, end
+        self.menus = [(a, b) for a, b in menus or [] if b > low and a < high]
         self.update()
 
     def set_playhead(self, seconds: float) -> None:
@@ -589,6 +624,9 @@ class RangeBar(QWidget):
         mid = self.height() // 2
         painter.fillRect(8, mid - 4, self.width() - 16, 8, self.palette().mid())
         painter.fillRect(int(self._x(self.start)), mid - 6, int(self._x(self.end) - self._x(self.start)), 12, ACCENT)
+        for a, b in self.menus:   # cut out of the short
+            a, b = max(a, self.low), min(b, self.high)
+            painter.fillRect(int(self._x(a)), mid - 6, max(1, int(self._x(b) - self._x(a))), 12, MENU_GREY)
         painter.setPen(QPen(self.palette().text().color(), 2))
         for seconds in (self.start, self.end):
             painter.drawLine(int(self._x(seconds)), 2, int(self._x(seconds)), self.height() - 2)
@@ -748,7 +786,9 @@ class PickStep(Step):
         seen = analysis.vision
         looked = (f" · {seen['frames']:,} frames seen ({seen['fps']:g}/s, {seen['provider']})" if seen
                   else " · sound only")
-        if seen and seen.get("menu_seconds"):
+        if seen and seen.get("menus_cut"):
+            looked += f" · {clock(seen['menu_seconds'])} of menus and maps cut out (grey)"
+        elif seen and seen.get("menu_seconds"):
             looked += f" · {clock(seen['menu_seconds'])} of menus and maps left out (grey)"
         if analysis.voice:
             looked += f" · voice: {analysis.voice['detail']}"
@@ -834,8 +874,12 @@ class PickStep(Step):
         start, end = self.ranges[self.current]
         low = max(0.0, start - CONTEXT_S)
         high = min(self.analysis.duration, end + CONTEXT_S)
-        self.range_bar.set_range(low, high, start, end)
-        self.range_label.setText(f"{clock(start)} → {clock(end)} · {end - start:.1f}s")
+        menus = self.analysis.menus
+        self.range_bar.set_range(low, high, start, end, menus)
+        kept = sum(b - a for a, b in subtract(start, end, menus)) if menus else end - start
+        cut = (end - start) - kept
+        self.range_label.setText(f"{clock(start)} → {clock(end)} · {kept:.1f}s"
+                                 + (f" · {cut:.0f}s of menu cut" if cut >= 0.5 else ""))
         moment = self.analysis.moments[self.current]
         level = f" <span style='color:#8d8d8d'>· {moment.level} confidence</span>" if moment.level else ""
         text = f"<b>{ICONS.get(moment.label, '')} #{self.current + 1}</b> {moment.explanation}{level}"
@@ -874,6 +918,14 @@ class PickStep(Step):
         start, end = self.ranges[self.current]
         if position >= end or position < start - 0.5:
             self.player.setPosition(int(start * 1000))
+            return
+        for a, b in self.analysis.menus:   # a menu inside the clip is not in the short: skip it
+            if a <= position < b:
+                if b >= end:
+                    self.player.setPosition(int(start * 1000))
+                else:
+                    self.player.setPosition(int(b * 1000))
+                return
 
     def picked_indices(self) -> list[int]:
         return [self.cards.item(row).data(Qt.ItemDataRole.UserRole) for row in range(self.cards.count())
@@ -1106,7 +1158,10 @@ class ShortsStep(Step):
 
     def prepare(self, analysis: Analysis, clips: list[tuple[float, float, float, str, dict]]) -> None:
         self.analysis, self.clips, self.written = analysis, clips, []
-        total = sum(c[1] - c[0] for c in clips)
+        def kept(start: float, end: float) -> float:
+            return sum(b - a for a, b in subtract(start, end, analysis.menus)) if analysis.menus else end - start
+
+        total = sum(kept(c[0], c[1]) for c in clips)
         self.summary.setText(f"{len(clips)} clip{'s' if len(clips) != 1 else ''} from <b>{analysis.path.name}</b> · "
                              f"{total:.0f}s in all · 1080×1920 MP4")
         self.clip_list.clear()
@@ -1116,7 +1171,7 @@ class ShortsStep(Step):
             name = pipeline.moment_name(analysis.path, start)
             what = ai.get("title") or label
             self.clip_list.addItem(f"{number}.  {ICONS.get(label, '')} {what[:48]}   {clock(start)} → {clock(end)}  "
-                                   f"({end - start:.0f}s)   →  {name}")
+                                   f"({kept(start, end):.0f}s)   →  {name}")
             self.preview_combo.addItem(f"clip {number} · {clock(start)}", number - 1)
         self.preview_combo.blockSignals(False)
         self.bar.setRange(0, 100)
@@ -1216,8 +1271,8 @@ class ShortsStep(Step):
         if self.analysis is None:
             return
         source, dest = self.analysis.path, self._dest()
-        items = [{"start": c[0], "end": c[1], "peak": c[2], "best_at": (c[4] or {}).get("best_at")}
-                 for c in self.clips]
+        items = [{"start": c[0], "end": c[1], "peak": c[2], "best_at": (c[4] or {}).get("best_at"),
+                  "menus": self.analysis.menus} for c in self.clips]
         words, subtitles = self.analysis.player_words, self.analysis.subtitles
         mode, teaser, burn = self.prefs.get("framing/mode"), self.teaser_box.isChecked(), self.captions_box.isChecked()
         trim, curve = self.trim_box.isChecked(), self.analysis.curve
