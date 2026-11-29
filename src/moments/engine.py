@@ -61,6 +61,7 @@ class Analysis:
     markers: list = field(default_factory=list)        # "clipar agora" markers [{"t", "end"}]
     menus: list = field(default_factory=list)          # [start, end) seconds taken out as menus; cut from the shorts
     game: str = ""                                     # the config/games.json id the recording was analysed as
+    waveform: dict | None = None                       # {"rate", "game", "voice"}: peak levels to draw (signals.envelope)
 
     def to_json(self) -> dict:
         return {"path": str(self.path), "duration": self.duration, "language": self.language,
@@ -616,6 +617,8 @@ def find_moments(
                 file.unlink()
     cache.mkdir(parents=True, exist_ok=True)
     voice_samples = samples if voice_index == track else audio.load(path, voice_index, cancel)
+    waveform = {"rate": 20, "game": signals.envelope(samples, 20),
+                "voice": signals.envelope(voice_samples, 20) if voice_index != track else None}
     whole.at(0.05)
 
     tagged = _sounds(samples, cache, log, whole.slice(0.05, 0.22), cancel)
@@ -634,7 +637,8 @@ def find_moments(
         log("   🗺️  The whole recording is menus and maps: no moments")
         whole.done()
         return Analysis(path, duration, language, [], [0.0] * n, cache, {"menu": menu_mask.astype(float).tolist()},
-                        None, markers=marks, menus=[[a, b] for a, b in tl.menus], game=profile.id)
+                        None, markers=marks, menus=[[a, b] for a, b in tl.menus], game=profile.id,
+                        waveform=waveform)
     if tl.cut:
         log(f"   🗺️  {clock(n - m)} of menus and maps taken out ({len(tl.menus)} times"
             + (f", {len(tl.long_menus)} longer than {cfg['menus']['join_max_s']:g} s" if tl.long_menus else "")
@@ -798,4 +802,5 @@ def find_moments(
     subtitles = [l for l in screen.lines if l["zone"] == "subtitle"] if screen is not None else []
     return Analysis(path, duration, language, moments, tl.expand(curve).round(4).tolist(), cache, shown, summary,
                     voice=heard.summary(), review=review, player_words=list(heard.player_words),
-                    subtitles=subtitles, markers=marks, menus=[[a, b] for a, b in tl.menus], game=profile.id)
+                    subtitles=subtitles, markers=marks, menus=[[a, b] for a, b in tl.menus], game=profile.id,
+                    waveform=waveform)

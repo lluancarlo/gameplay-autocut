@@ -1,10 +1,8 @@
 """Menus cut out of the moments, the AI review and the shorts (timeline.py and everything that uses it)."""
 
-import os
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 
 from src import games, pipeline
 from src.moments import engine, judge, labels, ocr, voice
@@ -127,17 +125,6 @@ def test_games_know_which_have_a_menu_detector():
     assert games.get("gta6").menus == "gta6" and games.get("gta6").judge_name == "GTA 6"
     assert games.get("other").menus is None
     assert games.get("some-new-game").menus is None    # never another game's detector
-
-
-def test_range_bar_keeps_only_the_menus_in_view():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    widgets = pytest.importorskip("PySide6.QtWidgets")
-    _app = widgets.QApplication.instance() or widgets.QApplication([])
-    from src.steps import RangeBar
-
-    bar = RangeBar()
-    bar.set_range(90, 140, 100, 130, [[10, 20], [105, 112], [139, 150]])
-    assert bar.menus == [(105, 112), (139, 150)]
 
 
 def test_the_second_after_a_menu_never_peaks_alone():

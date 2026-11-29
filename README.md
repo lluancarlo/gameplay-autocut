@@ -24,7 +24,12 @@ The window walks you through four steps:
 2. **Find clips**: Gameplay AutoCut listens to the audio, looks at the picture 10 times a
    second and reads text on screen. A local AI then watches the best candidates
    and scores each one 0–10, with a title and a description.
-3. **Pick clips**: preview each moment, trim it, and tick the ones you want.
+3. **Pick clips**: preview each moment and tick the ones you want. A timeline of the
+   whole recording runs across the window: moments in yellow, menus in dark grey,
+   the score and the waveform below; the mouse wheel zooms, selecting a clip zooms
+   to it. Play, 2× forward and back, and frame-by-frame buttons sit under it.
+   Right-click a clip and choose **Edit cut** to move its start and end (±0.5 s, at
+   the playhead, or by dragging its edges), then Save.
 4. **Make shorts**: choose the framing (blurred bars, or follow the action),
    captions (your voice + the game's dialogue), an optional teaser that opens
    with the best second and jump cuts over dead seconds, then generate. The

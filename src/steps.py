@@ -11,13 +11,13 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPointF, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtCore import QObject, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QSizePolicy, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
@@ -27,11 +27,14 @@ from .moments import Analysis, clock, find_moments
 from .moments.audio import track_count
 from .moments.labels import ICONS, UNLABELLED
 from .moments.timeline import subtract
+from .timeline_view import TimelineView
+from .timeline_view import clock as _clock
 
-ACCENT = QColor("#24a148")
-MENU_GREY = QColor(128, 128, 128, 200)   # menus, maps and pause screens: cut out of the shorts
-CONTEXT_S = 15
 THUMB = QSize(240, 135)
+
+
+def precise(seconds: float) -> str:
+    return _clock(seconds, tenths=True)
 PREVIEW = QSize(270, 480)
 
 
@@ -543,118 +546,23 @@ class AnalyseStep(Step):
 # --------------------------------------------------------------------------- 3. pick clips
 
 
-class HypeCurve(QWidget):
-    clicked = Signal(float)
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.setMinimumHeight(70)
-        self.curve: list[float] = []
-        self.spans: list[tuple[float, float, bool, bool]] = []
-        self.menu: list[float] = []
-
-    def show_curve(self, curve: list[float], spans: list[tuple[float, float, bool, bool]],
-                   menu: list[float] | None = None) -> None:
-        self.curve, self.spans = curve, spans
-        if menu is not None:
-            self.menu = menu
-        self.update()
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), self.palette().base())
-        if not self.curve:
-            return
-        width, height, count = self.width(), self.height() - 4, len(self.curve)
-        grey = QColor(128, 128, 128, 70)
-        for second, value in enumerate(self.menu[:count]):
-            if value >= 0.5:  # menus, maps, pause screens: never offered as moments
-                painter.fillRect(int(second / count * width), 0, max(1, int(width / count) + 1), self.height(), grey)
-        for start, end, current, picked in self.spans:
-            colour = QColor(ACCENT)
-            colour.setAlpha(150 if current else 95 if picked else 35)
-            painter.fillRect(int(start / count * width), 0, max(2, int((end - start) / count * width)),
-                             self.height(), colour)
-        top = max(self.curve) or 1.0
-        line = QPolygonF([QPointF(i / count * width, 2 + height - v / top * height) for i, v in enumerate(self.curve)])
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(self.palette().text().color(), 1.2))
-        painter.drawPolyline(line)
-
-    def mousePressEvent(self, event) -> None:
-        if self.curve:
-            self.clicked.emit(event.position().x() / self.width() * len(self.curve))
-
-
-class RangeBar(QWidget):
-    """The clip on a strip of context. Clicking or dragging moves the playhead inside the clip.
-
-    The bounds are not draggable: they change only through the Start/End ±1s
-    buttons, so a click meant to replay a bit can never shorten the clip.
-    """
-
-    seek = Signal(float)
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.setMinimumHeight(34)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Click or drag to play from that point. Use the Start / End buttons to trim.")
-        self.low, self.high, self.start, self.end, self.playhead = 0.0, 1.0, 0.0, 1.0, 0.0
-        self.menus: list = []   # [start, end) seconds that are cut: drawn grey, skipped while playing
-        self._dragging = False
-
-    def set_range(self, low: float, high: float, start: float, end: float, menus: list | None = None) -> None:
-        self.low, self.high, self.start, self.end = low, high, start, end
-        self.menus = [(a, b) for a, b in menus or [] if b > low and a < high]
-        self.update()
-
-    def set_playhead(self, seconds: float) -> None:
-        self.playhead = seconds
-        self.update()
-
-    def _x(self, seconds: float) -> float:
-        return 8 + (seconds - self.low) / max(0.001, self.high - self.low) * (self.width() - 16)
-
-    def _seconds(self, x: float) -> float:
-        return self.low + (x - 8) / max(1, self.width() - 16) * (self.high - self.low)
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        mid = self.height() // 2
-        painter.fillRect(8, mid - 4, self.width() - 16, 8, self.palette().mid())
-        painter.fillRect(int(self._x(self.start)), mid - 6, int(self._x(self.end) - self._x(self.start)), 12, ACCENT)
-        for a, b in self.menus:   # cut out of the short
-            a, b = max(a, self.low), min(b, self.high)
-            painter.fillRect(int(self._x(a)), mid - 6, max(1, int(self._x(b) - self._x(a))), 12, MENU_GREY)
-        painter.setPen(QPen(self.palette().text().color(), 2))
-        for seconds in (self.start, self.end):
-            painter.drawLine(int(self._x(seconds)), 2, int(self._x(seconds)), self.height() - 2)
-        painter.setPen(QPen(QColor("#e8b100"), 2))
-        painter.drawLine(int(self._x(self.playhead)), 4, int(self._x(self.playhead)), self.height() - 4)
-
-    def mousePressEvent(self, event) -> None:
-        self._dragging = True
-        self.mouseMoveEvent(event)
-
-    def mouseMoveEvent(self, event) -> None:
-        if not self._dragging:
-            return
-        # Inside the clip only: outside it the loop would jump straight back anyway.
-        seconds = min(max(self._seconds(event.position().x()), self.start), max(self.start, self.end - 0.2))
-        self.playhead = seconds
-        self.update()
-        self.seek.emit(seconds)
-
-    def mouseReleaseEvent(self, _event) -> None:
-        self._dragging = False
+EDIT_STEP_S = 0.5        # one press of Start/End ±
+MIN_CLIP_S = 1.0         # a cut never gets shorter than this
+REVERSE_TICK_MS = 100    # "2× back": the player cannot play backwards, so it jumps back 0.2 s every 0.1 s
+LOOP_SLACK_S = 0.5       # how far outside the clip the playhead may be and still count as "in the clip"
 
 
 class PickStep(Step):
-    """Step 3: the moments as cards. Tick the ones to keep, trim them, go on."""
+    """Step 3: the moments as cards and on the timeline. Tick the ones to keep, edit their cuts, go on.
+
+    Viewing, a selected clip loops (skipping the menus that are cut from it). Right-click it on the
+    timeline (or its card) and choose "Edit cut": the edit row unlocks -- Start/End ±0.5 s, "here" at
+    the playhead, or drag its edges on the timeline -- and playback runs freely past the edges until
+    the cut is saved or cancelled. Edits last for this session.
+    """
 
     back = Signal()
-    proceed = Signal(object)  # list[(start, end, peak)]
+    proceed = Signal(object)  # list[(start, end, peak, label, ai)]
 
     def __init__(self, prefs: Prefs) -> None:
         super().__init__()
@@ -662,6 +570,10 @@ class PickStep(Step):
         self.analysis: Analysis | None = None
         self.ranges: list[tuple[float, float]] = []
         self.current: int | None = None
+        self.editing: int | None = None
+        self.edit_from: tuple[float, float] | None = None
+        self.looping = True
+        self.frame_s = 1 / 30
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
@@ -687,12 +599,6 @@ class PickStep(Step):
         top.addWidget(self.type_combo)
         layout.addLayout(top)
 
-        self.hype = HypeCurve()
-        self.hype.setToolTip("How strong each second is, from sound and picture. Click a shaded moment to "
-                             "play it. Grey: menus, maps and pause screens, left out.")
-        self.hype.clicked.connect(self._jump_to)
-        layout.addWidget(self.hype)
-
         splitter = QSplitter(Qt.Orientation.Horizontal)
         cards_box = QWidget()
         cards_layout = QVBoxLayout(cards_box)
@@ -704,9 +610,11 @@ class PickStep(Step):
         self.cards.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.cards.setMovement(QListWidget.Movement.Static)
         self.cards.setWordWrap(True)
-        self.cards.setMinimumSize(280, 260)
-        self.cards.currentItemChanged.connect(lambda item, _old: self._select(item))
+        self.cards.setMinimumSize(280, 200)
+        self.cards.currentItemChanged.connect(self._card_changed)
         self.cards.itemChanged.connect(lambda _item: self._count_picked())
+        self.cards.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.cards.customContextMenuRequested.connect(self._card_menu)
         cards_layout.addWidget(self.cards)
         picks = QHBoxLayout()
         for text, state in (("Tick all shown", True), ("Untick all", False)):
@@ -721,35 +629,96 @@ class PickStep(Step):
         player = QVBoxLayout(player_box)
         player.setContentsMargins(0, 0, 0, 0)
         self.video = QVideoWidget()
-        self.video.setMinimumSize(420, 236)
+        self.video.setMinimumSize(400, 225)
         player.addWidget(self.video, stretch=1)
         self.why_label = _elastic(QLabel())
         self.why_label.setWordWrap(True)
         self.why_label.setTextFormat(Qt.TextFormat.RichText)
         player.addWidget(self.why_label)
-        self.range_bar = RangeBar()
-        self.range_bar.seek.connect(lambda seconds: self.player.setPosition(int(seconds * 1000)))
-        player.addWidget(self.range_bar)
-        nudges = QHBoxLayout()
-        for text, edge, delta in (("-1s", "start", -1), ("+1s", "start", 1), (None, None, 0),
-                                  ("-1s", "end", -1), ("+1s", "end", 1)):
-            if text is None:
-                self.range_label = QLabel()
-                self.range_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                nudges.addWidget(self.range_label, stretch=1)
-                continue
-            button = QPushButton(f"{edge.title()} {text}")
-            button.clicked.connect(lambda _c=False, e=edge, d=delta: self._nudge(e, d))
-            nudges.addWidget(button)
-        player.addLayout(nudges)
         splitter.addWidget(player_box)
         splitter.setSizes([560, 520])
         layout.addWidget(splitter, stretch=1)
 
+        self.timeline = TimelineView()
+        self.timeline.setToolTip("")
+        self.timeline.seek.connect(self._seek)
+        self.timeline.picked.connect(self._pick_index)
+        self.timeline.edit_requested.connect(self._start_edit)
+        self.timeline.edges_dragged.connect(self._edges_dragged)
+        layout.addWidget(self.timeline)
+
+        controls = QHBoxLayout()
+        self.time_label = QLabel("00:00.0")
+        self.time_label.setMinimumWidth(150)
+        controls.addWidget(self.time_label)
+        controls.addStretch(1)
+        self.reverse_button = QPushButton("◀◀ 2×")
+        self.reverse_button.setCheckable(True)
+        self.reverse_button.setToolTip("Rewind at double speed, without sound (J). Click again to stop.")
+        self.reverse_button.clicked.connect(self._reverse2)
+        frame_back = QPushButton("◀| frame")
+        frame_back.setToolTip("One frame back (,)")
+        frame_back.clicked.connect(lambda: self._frame(-1))
+        self.play_button = QPushButton("▶  Play")
+        self.play_button.setMinimumWidth(110)
+        self.play_button.setToolTip("Start / stop (Space or K)")
+        self.play_button.clicked.connect(self._toggle_play)
+        frame_next = QPushButton("frame |▶")
+        frame_next.setToolTip("One frame forward (.)")
+        frame_next.clicked.connect(lambda: self._frame(1))
+        self.forward_button = QPushButton("2× ▶▶")
+        self.forward_button.setCheckable(True)
+        self.forward_button.setToolTip("Play at double speed (L). Click again to stop.")
+        self.forward_button.clicked.connect(self._forward2)
+        for button in (self.reverse_button, frame_back, self.play_button, frame_next, self.forward_button):
+            button.setMinimumHeight(30)
+            controls.addWidget(button)
+        controls.addStretch(1)
+        self.whole_button = QPushButton("Whole video")
+        self.whole_button.setToolTip("Zoom the timeline out to the whole recording. The mouse wheel zooms in and "
+                                     "out; drag the time ruler (or Shift + wheel) to move along.")
+        self.whole_button.clicked.connect(self.timeline.fit)
+        self.timeline.zoomed.connect(lambda: self.whole_button.setEnabled(not self.timeline.view.whole))
+        controls.addWidget(self.whole_button)
+        layout.addLayout(controls)
+
+        edit_row = QHBoxLayout()
+        edit_row.addStretch(1)
+        self.edit_box = QWidget()
+        edits = QHBoxLayout(self.edit_box)
+        edits.setContentsMargins(0, 0, 0, 0)
+        for text, action in ((f"Start −{EDIT_STEP_S:g}s", lambda: self._nudge("start", -EDIT_STEP_S)),
+                             (f"Start +{EDIT_STEP_S:g}s", lambda: self._nudge("start", EDIT_STEP_S)),
+                             ("Start here", lambda: self._here("start"))):
+            button = QPushButton(text)
+            button.clicked.connect(action)
+            edits.addWidget(button)
+        self.range_label = QLabel()
+        self.range_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.range_label.setMinimumWidth(280)
+        edits.addWidget(self.range_label)
+        for text, action in (("End here", lambda: self._here("end")),
+                             (f"End −{EDIT_STEP_S:g}s", lambda: self._nudge("end", -EDIT_STEP_S)),
+                             (f"End +{EDIT_STEP_S:g}s", lambda: self._nudge("end", EDIT_STEP_S))):
+            button = QPushButton(text)
+            button.clicked.connect(action)
+            edits.addWidget(button)
+        self.save_button = QPushButton("Save")
+        self.save_button.clicked.connect(self._save_edit)
+        self.cancel_edit_button = QPushButton("Cancel")
+        self.cancel_edit_button.clicked.connect(self._cancel_edit)
+        edits.addWidget(self.save_button)
+        edits.addWidget(self.cancel_edit_button)
+        self.edit_box.setEnabled(False)
+        self.edit_box.setToolTip("Right-click a clip on the timeline (or its card) and choose \"Edit cut\".")
+        edit_row.addWidget(self.edit_box)
+        edit_row.addStretch(1)
+        layout.addLayout(edit_row)
+
         bottom = QHBoxLayout()
         back = QPushButton("◀  Choose another video")
         back.setMinimumHeight(34)
-        back.clicked.connect(self.back.emit)
+        back.clicked.connect(self._back)
         bottom.addWidget(back)
         bottom.addStretch(1)
         self.next_button = _primary("Make shorts  ▶")
@@ -761,14 +730,51 @@ class PickStep(Step):
         self.audio = QAudioOutput(self)
         self.player.setAudioOutput(self.audio)
         self.player.setVideoOutput(self.video)
+        self.player.playbackStateChanged.connect(lambda _s: self._show_play_state())
         self.loop_timer = QTimer(self)
         self.loop_timer.setInterval(40)
-        self.loop_timer.timeout.connect(self._keep_looping)
+        self.loop_timer.timeout.connect(self._tick)
+        self.reverse_timer = QTimer(self)
+        self.reverse_timer.setInterval(REVERSE_TICK_MS)
+        self.reverse_timer.timeout.connect(self._reverse_tick)
+
+        for keys, action in (("Space", self._space), ("K", self._toggle_play),
+                             ("J", lambda: self.reverse_button.click()), ("L", lambda: self.forward_button.click()),
+                             (",", lambda: self._frame(-1)), (".", lambda: self._frame(1))):
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(action)
+
+    def showEvent(self, event) -> None:
+        # Back from step 4: leave() stopped the playhead timer.
+        if self.analysis is not None:
+            self.loop_timer.start()
+        super().showEvent(event)
+
+    def _space(self) -> None:
+        """Space plays and pauses -- except on a card, where it ticks or unticks it, as a list should."""
+        item = self.cards.currentItem()
+        if self.cards.hasFocus() and item is not None:
+            item.setCheckState(Qt.CheckState.Unchecked if item.checkState() == Qt.CheckState.Checked
+                               else Qt.CheckState.Checked)
+            return
+        self._toggle_play()
+
+    # -- the recording --------------------------------------------------------------------------
 
     def show_analysis(self, analysis: Analysis) -> None:
+        self._stop_motion()
         self.analysis = analysis
         self.ranges = [(m.start, m.end) for m in analysis.moments]
         self.current = None
+        self.editing, self.edit_from = None, None
+        self.edit_box.setEnabled(False)
+        self.looping = True
+        try:
+            fps = video_io.probe(analysis.path).fps
+        except Exception:  # noqa: BLE001 -- only the frame step needs it
+            fps = 30.0
+        self.frame_s = 1 / fps if fps > 0 else 1 / 30
         self.player.setSource(QUrl.fromLocalFile(str(analysis.path)))
         self.cards.blockSignals(True)
         self.cards.clear()
@@ -787,9 +793,9 @@ class PickStep(Step):
         looked = (f" · {seen['frames']:,} frames seen ({seen['fps']:g}/s, {seen['provider']})" if seen
                   else " · sound only")
         if seen and seen.get("menus_cut"):
-            looked += f" · {clock(seen['menu_seconds'])} of menus and maps cut out (grey)"
+            looked += f" · {clock(seen['menu_seconds'])} of menus and maps cut out (dark grey)"
         elif seen and seen.get("menu_seconds"):
-            looked += f" · {clock(seen['menu_seconds'])} of menus and maps left out (grey)"
+            looked += f" · {clock(seen['menu_seconds'])} of menus and maps left out"
         if analysis.voice:
             looked += f" · voice: {analysis.voice['detail']}"
         if analysis.review:
@@ -799,9 +805,29 @@ class PickStep(Step):
                              f"{clock(analysis.duration)}{looked} · tick the ones you want as shorts")
         plain = self.summary.text().replace("<b>", "").replace("</b>", "")
         self.summary.setToolTip(plain.replace(" · ", chr(10)))
+        mixed = (analysis.voice or {}).get("mode") != "track"
+        speech = [(w.start, w.end) for w in analysis.player_words] if mixed else []
+        menus = analysis.menus or self._zero_shot_menus(analysis)
+        self.timeline.set_recording(analysis.duration, analysis.curve, menus, analysis.waveform, speech)
+        self.whole_button.setEnabled(False)
         self.range_label.setText("Click a moment to play it.")
         self.why_label.setText("")
+        self.time_label.setText("00:00.0")
         self._filter()
+        self.loop_timer.start()
+
+    @staticmethod
+    def _zero_shot_menus(analysis: Analysis) -> list[tuple[int, int]]:
+        """Games without a menu detector: the seconds the zero-shot score is sure about, to draw them."""
+        menu = analysis.signals.get("menu") or []
+        spans, start = [], None
+        for second, value in enumerate(list(menu) + [0.0]):
+            if value >= 0.5 and start is None:
+                start = second
+            elif value < 0.5 and start is not None:
+                spans.append((start, second))
+                start = None
+        return spans
 
     def _fill_types(self) -> None:
         counts: dict[str, int] = {}
@@ -814,6 +840,10 @@ class PickStep(Step):
             self.type_combo.addItem(f"{ICONS.get(label, '')} {label} ({counts[label]})", label)
         self.type_combo.blockSignals(False)
 
+    def _kept(self, start: float, end: float) -> float:
+        menus = self.analysis.menus if self.analysis is not None else []
+        return sum(b - a for a, b in subtract(start, end, menus)) if menus else end - start
+
     def _label(self, item: QListWidgetItem) -> None:
         index = item.data(Qt.ItemDataRole.UserRole)
         moment = self.analysis.moments[index]
@@ -825,7 +855,14 @@ class PickStep(Step):
             kind = f"AI {moment.ai['score']}/10 · {_plain(moment.ai['title'])[:34]}"
         if moment.marked is not None:
             kind = "MARKED · " + kind
-        item.setText(f"#{index + 1} · score {moment.score}\n{kind}\n{clock(start)} · {end - start:.0f}s")
+        item.setText(f"#{index + 1} · score {moment.score}\n{kind}\n{clock(start)} · {self._kept(start, end):.0f}s")
+
+    def _card(self, index: int) -> QListWidgetItem | None:
+        for row in range(self.cards.count()):
+            item = self.cards.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) == index:
+                return item
+        return None
 
     def _filter(self) -> None:
         self.prefs.set("app/min_score", self.min_score.value())
@@ -840,45 +877,66 @@ class PickStep(Step):
             item.setHidden(hidden)
             shown += not hidden
         self.shown_label.setText(f"{limit} · {shown} of {self.cards.count()}")
-        self._draw_curve()
         self._count_picked()
 
-    def _draw_curve(self) -> None:
+    def _refresh_timeline(self) -> None:
+        """The moments on the timeline: the ones shown as cards, plus any ticked, selected or edited."""
         if self.analysis is None:
             return
-        limit, picked = self.min_score.value(), set(self.picked_indices())
-        spans = [(start, end, index == self.current, index in picked)
-                 for index, (start, end) in enumerate(self.ranges)
-                 if self.analysis.moments[index].score >= limit or index in picked]
-        self.hype.show_curve(self.analysis.curve, spans, self.analysis.signals.get("menu", []))
-
-    def _jump_to(self, seconds: float) -> None:
+        picked = set(self.picked_indices())
+        moments = []
         for row in range(self.cards.count()):
             item = self.cards.item(row)
-            start, end = self.ranges[item.data(Qt.ItemDataRole.UserRole)]
-            if not item.isHidden() and start <= seconds <= end:
-                self.cards.setCurrentItem(item)
-                return
+            index = item.data(Qt.ItemDataRole.UserRole)
+            if not item.isHidden() or index in picked or index in (self.current, self.editing):
+                start, end = self.ranges[index]
+                moments.append((index, start, end, index in picked))
+        self.timeline.set_moments(moments, self.current, self.editing)
 
-    def _select(self, item: QListWidgetItem | None) -> None:
+    # -- picking a clip -------------------------------------------------------------------------
+
+    def _card_changed(self, item: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
         if item is None or self.analysis is None:
             return
-        self.current = item.data(Qt.ItemDataRole.UserRole)
+        index = item.data(Qt.ItemDataRole.UserRole)
+        if self.editing is not None and index != self.editing and not self._finish_edit():
+            # Put the edited card back once the click is done: the view selects the clicked card after
+            # this signal, so restoring it here would be undone.
+            def restore() -> None:
+                self.cards.blockSignals(True)
+                self.cards.setCurrentItem(previous)
+                self.cards.blockSignals(False)
+            QTimer.singleShot(0, restore)
+            return
+        self._select(index)
+
+    def _pick_index(self, index: int) -> None:
+        item = self._card(index)
+        if item is not None:
+            self.cards.setCurrentItem(item)
+            if self.current == index:
+                self.cards.scrollToItem(item)
+
+    def _select(self, index: int) -> None:
+        self._stop_motion()
+        self.current = index
+        self.looping = self.editing is None
+        start, end = self.ranges[index]
+        self.timeline.show_span(start, end, context=max(3.0, 0.15 * (end - start)))
         self._update_range()
-        self.player.setPosition(int(self.ranges[self.current][0] * 1000))
+        self._seek(start)
         self.player.play()
         self.loop_timer.start()
-        self._draw_curve()
+        self._show_play_state()
+        self._refresh_timeline()
 
     def _update_range(self) -> None:
+        if self.current is None:
+            return
         start, end = self.ranges[self.current]
-        low = max(0.0, start - CONTEXT_S)
-        high = min(self.analysis.duration, end + CONTEXT_S)
-        menus = self.analysis.menus
-        self.range_bar.set_range(low, high, start, end, menus)
-        kept = sum(b - a for a, b in subtract(start, end, menus)) if menus else end - start
+        kept = self._kept(start, end)
         cut = (end - start) - kept
-        self.range_label.setText(f"{clock(start)} → {clock(end)} · {kept:.1f}s"
+        self.range_label.setText(f"{precise(start)} → {precise(end)} · {kept:.1f}s"
                                  + (f" · {cut:.0f}s of menu cut" if cut >= 0.5 else ""))
         moment = self.analysis.moments[self.current]
         level = f" <span style='color:#8d8d8d'>· {moment.level} confidence</span>" if moment.level else ""
@@ -888,44 +946,228 @@ class PickStep(Step):
                     f"{moment.ai['description']}<br><span style='color:#8d8d8d'>{moment.explanation}</span>")
         if moment.marked is not None:
             text = f"📌 <b>You said \"clipar agora\" at {clock(moment.marked)}</b><br>" + text
+        if self.editing == self.current:
+            text = "✂️ <b>Editing the cut</b> — Save or Cancel when done<br>" + text
         self.why_label.setText(text)
-        item = self.cards.currentItem()
+        item = self._card(self.current)
         if item is not None:
             self._label(item)
 
-    def _range_changed(self, start: float, end: float) -> None:
-        if self.current is None:
-            return
-        self.ranges[self.current] = (round(start, 2), round(end, 2))
-        self._update_range()
-        self._draw_curve()
+    # -- playback -------------------------------------------------------------------------------
 
-    def _nudge(self, edge: str, delta: float) -> None:
-        if self.current is None:
+    def _position(self) -> float:
+        return self.player.position() / 1000
+
+    def _seek(self, seconds: float) -> None:
+        seconds = min(max(0.0, seconds), self.analysis.duration if self.analysis else seconds)
+        self.player.setPosition(int(seconds * 1000))
+        self.timeline.set_playhead(seconds)
+        self.time_label.setText(precise(seconds))
+        if self.current is not None and self.editing is None:
+            start, end = self.ranges[self.current]
+            # Inside the clip it loops; moved outside it, playback goes on freely until a clip is picked.
+            self.looping = start - LOOP_SLACK_S <= seconds <= end
+
+    def _playing(self) -> bool:
+        return self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+    def _stop_motion(self) -> None:
+        """Back to normal: no rewinding, normal speed."""
+        self.reverse_timer.stop()
+        self.reverse_button.setChecked(False)
+        self.forward_button.setChecked(False)
+        if self.player.playbackRate() != 1.0:
+            self.player.setPlaybackRate(1.0)
+
+    def _show_play_state(self) -> None:
+        self.play_button.setText("❚❚  Pause" if self._playing() and self.player.playbackRate() == 1.0
+                                 else "▶  Play")
+        if not self._playing() and self.forward_button.isChecked():
+            self.forward_button.setChecked(False)
+
+    def _toggle_play(self) -> None:
+        """Start / stop at normal speed. While rewinding or at 2×, it goes back to normal play."""
+        if self.analysis is None:
             return
-        start, end = self.ranges[self.current]
-        if edge == "start":
-            start = min(max(0.0, start + delta), end - 1)
+        normal = self._playing() and self.player.playbackRate() == 1.0 and not self.reverse_timer.isActive()
+        self._stop_motion()
+        if normal:
+            self.player.pause()
         else:
-            end = max(min(self.analysis.duration, end + delta), start + 1)
-        self._range_changed(start, end)
+            self.player.play()
+        self._show_play_state()
 
-    def _keep_looping(self) -> None:
-        if self.current is None:
+    def _forward2(self) -> None:
+        if self.analysis is None:
             return
-        position = self.player.position() / 1000
-        self.range_bar.set_playhead(position)
+        on = self.forward_button.isChecked()
+        self._stop_motion()
+        if on:
+            self.forward_button.setChecked(True)
+            self.player.setPlaybackRate(2.0)
+            self.player.play()
+        else:
+            self.player.pause()
+        self._show_play_state()
+
+    def _reverse2(self) -> None:
+        if self.analysis is None:
+            return
+        on = self.reverse_button.isChecked()
+        self._stop_motion()
+        self.player.pause()
+        if on:
+            self.reverse_button.setChecked(True)
+            self.reverse_timer.start()
+        self._show_play_state()
+
+    def _reverse_tick(self) -> None:
+        if self.analysis is None:
+            return
+        position = self._position() - 2 * REVERSE_TICK_MS / 1000
+        if self.current is not None and self.looping and self.editing is None:
+            start, end = self.ranges[self.current]
+            if position < start:
+                position = end - 0.05             # rewinding loops too
+            for a, b in self.analysis.menus:     # and skips the menus cut from the clip
+                if a <= position < b:
+                    position = max(start, a - 0.05)
+        elif position <= 0:
+            position = 0.0
+            self._stop_motion()
+        self.player.setPosition(int(position * 1000))
+        self.timeline.set_playhead(position, follow=True)
+        self.time_label.setText(precise(position))
+
+    def _frame(self, frames: int) -> None:
+        if self.analysis is None:
+            return
+        self._stop_motion()
+        self.player.pause()
+        self._seek(self._position() + frames * self.frame_s)
+        self._show_play_state()
+
+    def _tick(self) -> None:
+        if self.analysis is None or self.reverse_timer.isActive():
+            return
+        position = self._position()
+        playing = self._playing()
+        self.timeline.set_playhead(position, follow=playing)
+        self.time_label.setText(precise(position))
+        if not playing or self.current is None or not self.looping or self.editing is not None:
+            return
         start, end = self.ranges[self.current]
-        if position >= end or position < start - 0.5:
+        if position >= end or position < start - LOOP_SLACK_S:
             self.player.setPosition(int(start * 1000))
             return
         for a, b in self.analysis.menus:   # a menu inside the clip is not in the short: skip it
             if a <= position < b:
-                if b >= end:
-                    self.player.setPosition(int(start * 1000))
-                else:
-                    self.player.setPosition(int(b * 1000))
+                self.player.setPosition(int((start if b >= end else b) * 1000))
                 return
+
+    # -- editing a cut --------------------------------------------------------------------------
+
+    def _card_menu(self, point) -> None:
+        item = self.cards.itemAt(point)
+        if item is None:
+            return
+        index = item.data(Qt.ItemDataRole.UserRole)
+        menu = QMenu(self)
+        edit = menu.addAction("Edit cut")
+        edit.triggered.connect(lambda: self._start_edit(index))
+        if self.editing is not None and self.editing != index:
+            edit.setEnabled(False)
+            edit.setText("Edit cut (save or cancel the current one first)")
+        menu.exec(self.cards.viewport().mapToGlobal(point))
+
+    def _start_edit(self, index: int) -> None:
+        if self.analysis is None or (self.editing is not None and self.editing != index):
+            return
+        if self.current != index:
+            self._pick_index(index)
+        self.editing = index
+        self.edit_from = self.ranges[index]
+        self.looping = False
+        self.edit_box.setEnabled(True)
+        start, end = self.ranges[index]
+        self.timeline.show_span(start, end, context=max(5.0, 0.3 * (end - start)))
+        self._update_range()
+        self._refresh_timeline()
+
+    def _set_range(self, start: float, end: float, edge: str) -> None:
+        if self.editing is None:
+            return
+        duration = self.analysis.duration
+        start, end = max(0.0, start), min(duration, end)
+        if edge == "start":
+            start = min(start, end - MIN_CLIP_S)
+        else:
+            end = max(end, start + MIN_CLIP_S)
+        self.ranges[self.editing] = (round(start, 2), round(end, 2))
+        self._update_range()
+        self._refresh_timeline()
+
+    def _nudge(self, edge: str, delta: float) -> None:
+        if self.editing is None:
+            return
+        start, end = self.ranges[self.editing]
+        if edge == "start":
+            self._set_range(start + delta, end, "start")
+        else:
+            self._set_range(start, end + delta, "end")
+
+    def _here(self, edge: str) -> None:
+        if self.editing is None:
+            return
+        start, end = self.ranges[self.editing]
+        position = self._position()
+        if edge == "start":
+            self._set_range(position, end, "start")
+        else:
+            self._set_range(start, position, "end")
+
+    def _edges_dragged(self, start: float, end: float) -> None:
+        if self.editing is None:
+            return
+        old_start, _old_end = self.ranges[self.editing]
+        self._set_range(start, end, "start" if start != old_start else "end")
+
+    def _close_edit(self) -> None:
+        self.editing, self.edit_from = None, None
+        self.edit_box.setEnabled(False)
+        self.looping = True
+        self._update_range()
+        self._refresh_timeline()
+
+    def _save_edit(self) -> None:
+        if self.editing is not None:
+            self._close_edit()
+
+    def _cancel_edit(self) -> None:
+        if self.editing is not None and self.edit_from is not None:
+            self.ranges[self.editing] = self.edit_from
+            self._close_edit()
+
+    def _finish_edit(self) -> bool:
+        """Before leaving a cut that is being edited: save, discard, or stay. False = stay."""
+        if self.editing is None:
+            return True
+        if self.ranges[self.editing] == self.edit_from:
+            self._close_edit()
+            return True
+        answer = QMessageBox.question(
+            self, APP_NAME, "Save the changes to this cut?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save)
+        if answer == QMessageBox.StandardButton.Save:
+            self._save_edit()
+        elif answer == QMessageBox.StandardButton.Discard:
+            self._cancel_edit()
+        else:
+            return False
+        return True
+
+    # -- ticking and moving on ------------------------------------------------------------------
 
     def picked_indices(self) -> list[int]:
         return [self.cards.item(row).data(Qt.ItemDataRole.UserRole) for row in range(self.cards.count())
@@ -945,9 +1187,15 @@ class PickStep(Step):
         count = len(self.picked_indices())
         self.next_button.setText(f"Make {count} short{'s' if count != 1 else ''}  ▶" if count else "Make shorts  ▶")
         self.next_button.setEnabled(count > 0)
-        self._draw_curve()
+        self._refresh_timeline()
+
+    def _back(self) -> None:
+        if self._finish_edit():
+            self.back.emit()
 
     def _next(self) -> None:
+        if not self._finish_edit():
+            return
         picked = sorted(self.picked_indices(), key=lambda i: self.ranges[i][0])
         clips = [(*self.ranges[i], self.analysis.moments[i].peak, self.analysis.moments[i].label,
                   self.analysis.moments[i].ai or {}) for i in picked]
@@ -955,10 +1203,12 @@ class PickStep(Step):
             self.proceed.emit(clips)
 
     def leave(self) -> None:
+        self._stop_motion()
         self.loop_timer.stop()
         self.player.pause()
 
     def stop_for_close(self) -> None:
+        self._stop_motion()
         self.loop_timer.stop()
         self.player.stop()
 

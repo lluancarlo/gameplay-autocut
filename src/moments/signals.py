@@ -36,6 +36,16 @@ def loudness_db(samples: np.ndarray, n: int) -> np.ndarray:
     return (20 * np.log10(np.maximum(rms, 1e-5))).reshape(n, 2).max(axis=1)
 
 
+def envelope(samples: np.ndarray, rate: int = 20) -> np.ndarray:
+    """Peak level of every 1/rate second, 0..1, for drawing the waveform: float16, ~0.3 MB for 2 hours."""
+    step = SAMPLE_RATE // rate
+    count = len(samples) // step
+    if count == 0:
+        return np.zeros(0, dtype=np.float16)
+    peaks = np.abs(samples[: count * step]).reshape(count, step).max(axis=1)
+    return np.clip(peaks, 0.0, 1.0).astype(np.float16)
+
+
 def loudness(db: np.ndarray, cfg: dict) -> np.ndarray:
     return clip01((db - rolling_median(db, cfg["baseline_s"]) - cfg["floor_db"]) / cfg["span_db"])
 
