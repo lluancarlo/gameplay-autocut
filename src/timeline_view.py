@@ -2,8 +2,8 @@
 
     ruler     time ticks; drag it to pan
     band      grey: the recording; darker: menus, maps and pause screens (cut out of the shorts);
-              yellow: the moments (solid when ticked for a short, faded otherwise), the selected one
-              outlined; a thin line: how strong each second is
+              yellow: the moments (solid when selected for a reel, faded otherwise), the one playing
+              outlined, the one being edited green; a thin line: how strong each second is
     audio     the game's waveform, the player's voice over it in green when it has its own track,
               or green marks where the player speaks when it is mixed with the game
     playhead  red
@@ -27,6 +27,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QMenu, QWidget
 
 YELLOW = QColor("#f1c21b")
+GREEN = QColor("#24a148")      # the clip whose cut is being edited
 GREY = QColor(128, 128, 128, 95)
 MENU_DARK = QColor(45, 45, 45, 190)
 PLAYHEAD = QColor("#da1e28")
@@ -195,6 +196,15 @@ class TimelineView(QWidget):
         self._invalidate()
         self.zoomed.emit()
 
+    def zoom_by(self, factor: float, anchor: float | None = None) -> None:
+        """Zoom in (< 1) or out (> 1) around `anchor`: the playhead when it is in view, else the middle."""
+        if anchor is None:
+            visible = self.view.low <= self.playhead <= self.view.high
+            anchor = self.playhead if visible else (self.view.low + self.view.high) / 2
+        self.view.zoom(factor, anchor)
+        self._invalidate()
+        self.zoomed.emit()
+
     def _invalidate(self) -> None:
         self._static = None
         self.update()
@@ -267,18 +277,19 @@ class TimelineView(QWidget):
             rect = self._span_rect(start, end, top + 4, height - 8)
             if rect is None:
                 continue
-            colour = QColor(YELLOW)
-            colour.setAlpha(235 if ticked else 90)
+            editing = index == self.editing
+            colour = QColor(GREEN if editing else YELLOW)
+            colour.setAlpha(235 if ticked or editing else 90)
             p.fillRect(rect, colour)
-            if index == self.current:
+            if index == self.current and not editing:
                 p.setPen(QPen(text, 2))
                 p.drawRect(rect.adjusted(-1, -2, 1, 2))
-            if index == self.editing:
-                p.setPen(QPen(PLAYHEAD, 2, Qt.PenStyle.DashLine))
+            if editing:
+                p.setPen(QPen(GREEN.darker(160), 2))
                 p.drawRect(rect.adjusted(-1, -3, 1, 3))
                 for edge in (start, end):
                     x = int(self._x(edge))
-                    p.fillRect(x - 2, top, 4, height, PLAYHEAD)
+                    p.fillRect(x - 2, top, 4, height, GREEN.darker(160))
         # Menus inside moments stay visible over the yellow: they are cut from the short.
         for a, b in self.menus:
             if any(a < end and b > start for _i, start, end, _t in self.moments):
@@ -407,12 +418,13 @@ class TimelineView(QWidget):
     def _context_menu(self, event) -> None:
         hit = self._moment_at(event.position().x(), event.position().y())
         menu = QMenu(self)
+        menu.setToolTipsVisible(True)
         if hit is not None:
             edit = menu.addAction("Edit cut")
             edit.triggered.connect(lambda: self.edit_requested.emit(hit))
-            if self.editing is not None and self.editing != hit:
+            if self.editing is not None:
                 edit.setEnabled(False)
-                edit.setText("Edit cut (save or cancel the current one first)")
+                edit.setToolTip("Save or cancel the cut being edited first")
             menu.addSeparator()
         whole = menu.addAction("Whole video")
         whole.triggered.connect(self.fit)

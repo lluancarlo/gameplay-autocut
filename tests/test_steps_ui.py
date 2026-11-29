@@ -140,34 +140,47 @@ def test_wheel_zooms_and_the_widget_paints(app):
     assert not tl.grab().isNull()
 
 
-# -- step 3 -------------------------------------------------------------------------------------------
+# -- tabs 2 and 3 -------------------------------------------------------------------------------------
+
+
+def _analysis(tmp_path):
+    return Analysis(Path(tmp_path / "missing.mp4"), 300.0, "en",
+                    [Moment(100.0, 130.0, 120.0, 60, ["loud"], ai={"score": 8, "title": "Big jump",
+                                                                 "description": "d", "why": "w"}),
+                     Moment(200.0, 220.0, 210.0, 40, ["loud"])],
+                    [0.1] * 300, tmp_path, {}, None, menus=[[110, 115]],
+                    waveform={"rate": 20, "game": np.full(6000, 0.2, dtype=np.float16), "voice": None})
 
 
 @pytest.fixture()
-def pick(app, tmp_path, monkeypatch):
+def tabs(app, tmp_path, monkeypatch):
     from src import steps
 
     monkeypatch.setattr(steps.Prefs, "save", lambda self: None)
-    analysis = Analysis(Path(tmp_path / "missing.mp4"), 300.0, "en",
-                        [Moment(100.0, 130.0, 120.0, 60, ["loud"]), Moment(200.0, 220.0, 210.0, 40, ["loud"])],
-                        [0.1] * 300, tmp_path, {}, None, menus=[[110, 115]],
-                        waveform={"rate": 20, "game": np.full(6000, 0.2, dtype=np.float16), "voice": None})
-    step = steps.PickStep(steps.Prefs())
-    step.min_score.setValue(0)
-    step.show_analysis(analysis)
-    yield step
-    step.stop_for_close()
+    prefs = steps.Prefs()
+    prefs.set("app/min_score", 0)
+    session = steps.Session()
+    clips, select = steps.ClipsTab(prefs, session), steps.SelectTab(prefs, session)
+    session.load(_analysis(tmp_path))
+    yield session, clips, select
+    clips.stop_for_close()
+    select.stop_for_close()
+
+
+@pytest.fixture()
+def pick(tabs):
+    return tabs[1]
 
 
 def test_a_selected_clip_zooms_the_timeline(pick):
-    pick._pick_index(0)
+    pick.open_clip(0)
     assert pick.current == 0 and pick.timeline.view.low < 100 and 130 < pick.timeline.view.high < 160
-    assert "25.0s" in pick.range_label.text() and "5s of menu cut" in pick.range_label.text()
-    assert not pick.edit_box.isEnabled()
+    assert "25.0s" in pick.range_label.text() and "5 s of menu cut" in pick.range_label.toolTip()
+    assert "Big jump" in pick.why_label.text() and not pick.edit_box.isEnabled()
 
 
 def test_edit_cut_unlocks_nudges_and_cancel_restores(pick):
-    pick._pick_index(0)
+    pick.open_clip(0)
     pick._start_edit(0)
     assert pick.edit_box.isEnabled() and pick.timeline.editing == 0 and not pick.looping
     pick._nudge("start", -0.5)
@@ -182,49 +195,125 @@ def test_edit_cut_unlocks_nudges_and_cancel_restores(pick):
 
 
 def test_save_keeps_the_new_cut_and_an_unchanged_edit_closes_quietly(pick):
-    pick._pick_index(0)
+    pick.open_clip(0)
     pick._start_edit(0)
     pick._nudge("end", -0.5)
     pick._save_edit()
     assert pick.ranges[0] == (100.0, 129.5) and pick.editing is None and pick.looping
     pick._start_edit(0)
-    assert pick._finish_edit() and pick.editing is None   # nothing changed: no question asked
+    assert pick.finish_edit() and pick.editing is None   # nothing changed: no question asked
 
 
 def test_picking_another_clip_while_editing_asks(pick, monkeypatch):
     from src import steps
 
-    pick._pick_index(0)
+    pick.open_clip(0)
     pick._start_edit(0)
     pick._nudge("start", 0.5)
     monkeypatch.setattr(steps.QMessageBox, "question", lambda *a, **k: steps.QMessageBox.StandardButton.Cancel)
-    pick._pick_index(1)
-    QtWidgets.QApplication.processEvents()                         # the edited card is put back after the click
+    pick.open_clip(1)
+    QtWidgets.QApplication.processEvents()                         # the edited clip is put back after the click
     assert pick.current == 0 and pick.editing == 0                 # stayed
     assert pick.cards.currentItem().data(Qt.ItemDataRole.UserRole) == 0
     monkeypatch.setattr(steps.QMessageBox, "question", lambda *a, **k: steps.QMessageBox.StandardButton.Discard)
-    pick._pick_index(1)
+    pick.open_clip(1)
     assert pick.current == 1 and pick.editing is None and pick.ranges[0] == (100.0, 130.0)
 
 
 def test_seeking_outside_the_clip_stops_the_loop(pick):
-    pick._pick_index(0)
+    pick.open_clip(0)
     pick._seek(150.0)
     assert not pick.looping
     pick._seek(120.0)
     assert pick.looping
 
 
-def test_space_ticks_a_focused_card_and_plays_otherwise(pick, monkeypatch):
-    played = []
-    monkeypatch.setattr(pick, "_toggle_play", lambda: played.append(1))
-    pick._pick_index(0)
-    monkeypatch.setattr(pick.cards, "hasFocus", lambda: True)
-    pick._space()
-    assert pick.cards.currentItem().checkState() == Qt.CheckState.Checked and not played
-    monkeypatch.setattr(pick.cards, "hasFocus", lambda: False)
-    pick._space()
-    assert played == [1]
+def test_ctrl_wheel_anywhere_in_the_tab_zooms_the_timeline(pick, monkeypatch):
+    from src import steps
+
+    pick.resize(1200, 800)
+    pick.open_clip(0)
+    span = pick.timeline.view.span
+    monkeypatch.setattr(pick, "isVisible", lambda: True)
+    over_list = pick.cards.mapToGlobal(QPoint(5, 5))
+    monkeypatch.setattr(steps.QCursor, "pos", staticmethod(lambda: over_list))
+    ctrl = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120), Qt.MouseButton.NoButton,
+                       Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    assert pick.eventFilter(pick.cards.viewport(), ctrl)          # over the list: zoom, not scroll
+    assert pick.timeline.view.span == pytest.approx(span * 0.8)
+    plain = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120), Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    assert not pick.eventFilter(pick.cards.viewport(), plain)     # plain wheel: the list scrolls
+    outside = pick.mapToGlobal(QPoint(-50, -50))
+    monkeypatch.setattr(steps.QCursor, "pos", staticmethod(lambda: outside))
+    assert not pick.eventFilter(pick.cards.viewport(), ctrl)      # not over this tab: not ours
+    on_timeline = pick.timeline.mapToGlobal(QPoint(pick.timeline.width() // 4, 30))
+    monkeypatch.setattr(steps.QCursor, "pos", staticmethod(lambda: on_timeline))
+    anchor = pick.timeline._t(pick.timeline.width() // 4)
+    before = pick.timeline.view.x(anchor, pick.timeline.width())
+    assert pick.eventFilter(object(), ctrl)                       # any object (the video's native window)
+    assert pick.timeline.view.x(anchor, pick.timeline.width()) == pytest.approx(before, abs=1)   # around the pointer
+
+
+def test_edit_cut_again_on_the_same_clip_keeps_the_original(pick):
+    pick.open_clip(0)
+    pick._start_edit(0)
+    pick._nudge("start", 0.5)
+    pick._start_edit(0)
+    assert pick.edit_from == (100.0, 130.0)
+    pick._cancel_edit()
+    assert pick.ranges[0] == (100.0, 130.0)
+
+
+def test_the_table_checks_highlights_and_follows_the_cuts(tabs):
+    session, clips, select = tabs
+    assert select.table.rowCount() == 2
+    first = select._row_of(0)
+    assert select._index_of(0) == 0                                # sorted by score, best first
+    assert select.table.item(first, select.AI).text() == "8" and select.table.item(first, select.LENGTH).text() == "25s"
+    select.table.item(first, select.CHECK).setCheckState(Qt.CheckState.Checked)
+    assert session.picked == {0}
+    assert select.table.item(first, select.TITLE).background().color().alpha() > 0      # yellow
+    assert clips._card(0).background().color().alpha() > 0                              # tab 2 shows it too
+    session.set_range(0, 100.0, 140.0)
+    assert select.table.item(select._row_of(0), select.LENGTH).text() == "35s"
+    select.min_score.setValue(70)                                  # both below 70 ...
+    assert not select.table.isRowHidden(select._row_of(0))         # ... but a checked clip stays
+    assert select.table.isRowHidden(select._row_of(1))
+    opened = []
+    select.open_clip.connect(opened.append)
+    select._open_row(select._row_of(1))
+    assert opened == [1]
+    assert session.clips()[0][:2] == (100.0, 140.0)
+
+
+def test_tabs_unlock_in_order_and_an_unsaved_cut_holds_the_tab(app, tmp_path, monkeypatch):
+    from src import gui, steps
+
+    monkeypatch.setattr(steps.Prefs, "save", lambda self: None)
+    window = gui.MainWindow()
+    try:
+        enabled = lambda: [window.tabs.isTabEnabled(i) for i in range(4)]   # noqa: E731
+        assert enabled() == [True, False, False, False]
+        window._loaded(_analysis(tmp_path))
+        assert enabled() == [True, True, True, False] and window.tabs.currentIndex() == window.CLIPS
+        window.session.set_picked([1], True)
+        assert enabled() == [True, True, True, True]
+        window.clips_tab.open_clip(0)
+        window.clips_tab._start_edit(0)
+        window.clips_tab._nudge("end", 0.5)
+        monkeypatch.setattr(steps.QMessageBox, "question", lambda *a, **k: steps.QMessageBox.StandardButton.Cancel)
+        window.tabs.setCurrentIndex(window.SELECT)
+        assert window.tabs.currentIndex() == window.CLIPS              # stayed to finish the cut
+        monkeypatch.setattr(steps.QMessageBox, "question", lambda *a, **k: steps.QMessageBox.StandardButton.Save)
+        window.tabs.setCurrentIndex(window.SHORTS)
+        assert window.tabs.currentIndex() == window.SHORTS and window.shorts_tab.clips[0][:2] == (200.0, 220.0)
+        window._analysis_running(True)
+        assert enabled() == [True, False, False, False]
+    finally:
+        for step in window.steps:
+            step.stop_for_close()
+        window._stop_monitoring()
 
 
 def test_following_never_undoes_a_pan(app):

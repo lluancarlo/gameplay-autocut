@@ -18,19 +18,22 @@ It runs on Windows, entirely on your own PC, and is tuned for **GTA 6** for now.
 
 ## How it works
 
-The window walks you through four steps:
+The window has four tabs:
 
-1. **Video**: choose or drop a recording, and pick the game.
-2. **Find clips**: Gameplay AutoCut listens to the audio, looks at the picture 10 times a
-   second and reads text on screen. A local AI then watches the best candidates
-   and scores each one 0–10, with a title and a description.
-3. **Pick clips**: preview each moment and tick the ones you want. A timeline of the
-   whole recording runs across the window: moments in yellow, menus in dark grey,
-   the score and the waveform below; the mouse wheel zooms, selecting a clip zooms
-   to it. Play, 2× forward and back, and frame-by-frame buttons sit under it.
-   Right-click a clip and choose **Edit cut** to move its start and end (±0.5 s, at
-   the playhead, or by dragging its edges), then Save.
-4. **Make shorts**: choose the framing (blurred bars, or follow the action),
+1. **Analyze**: choose or drop a recording, pick the game, **Find clips**. Gameplay
+   AutoCut listens to the audio, looks at the picture 10 times a second and reads
+   text on screen; a local AI then watches the best candidates and scores each one
+   0–10, with a title and a description.
+2. **Clips**: watch each clip. A timeline of the whole recording runs across the
+   window: clips in yellow, menus in dark grey, the score and the waveform below.
+   Selecting a clip zooms to it; Ctrl + wheel zooms anywhere in the tab. Play, 2×
+   forward and back, and frame-by-frame buttons sit under it. Right-click a clip,
+   **Edit cut** (it turns green), move its start and end (±0.5 s, at the playhead,
+   or by dragging its edges), then Save.
+3. **Select**: every clip in a sortable table (score, AI score, title, description,
+   the AI's reason, what was detected, length…) with a preview player. Check the
+   ones that become reels; they turn yellow everywhere.
+4. **Make reels**: choose the framing (blurred bars, or follow the action),
    captions (your voice + the game's dialogue), an optional teaser that opens
    with the best second and jump cuts over dead seconds, then generate. The
    sound is levelled for the platforms, and the game ducks under your mic. A `_titles.txt` file is written next to

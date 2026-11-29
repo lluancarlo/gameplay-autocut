@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QObject, QSettings, QStandardPaths, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSettings, QStandardPaths, QTimer, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QSlider,
-    QStackedWidget,
+    QTabWidget,
     QStatusBar,
     QVBoxLayout,
     QWidget,
@@ -278,72 +278,111 @@ class ZoomBar(QWidget):
 
 
 class MainWindow(QMainWindow):
-    """Four steps, one after the other: video -> find clips -> pick clips -> make shorts.
+    """Four tabs: Analyze -> Clips -> Select -> Make reels (see steps.py).
 
-    The header shows where the user is but cannot be clicked: each step hands
-    over to the next one itself, and only offers Back where going back makes
-    sense. The steps live in steps.py.
+    Tabs 2 and 3 unlock once a recording is analysed, tab 4 once a clip is
+    selected; all three share one Session. While an analysis runs the others
+    are locked (their clips are about to be replaced), and while reels render
+    only tab 4 stays open. Leaving tab 2 with an unsaved cut asks first.
     """
+
+    ANALYZE, CLIPS, SELECT, SHORTS = range(4)
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
 
-        from .steps import AnalyseStep, PickStep, Prefs, SelectStep, ShortsStep, StepHeader
+        from .steps import AnalyzeTab, ClipsTab, Prefs, SelectTab, Session, ShortsTab
 
         self.prefs = Prefs()
-        self.header = StepHeader(("Video", "Find clips", "Pick clips", "Make shorts"))
-        self.select_step = SelectStep(self.prefs)
-        self.analyse_step = AnalyseStep()
-        self.pick_step = PickStep(self.prefs)
-        self.shorts_step = ShortsStep(self.prefs)
-        self.steps = (self.select_step, self.analyse_step, self.pick_step, self.shorts_step)
-        self.stack = QStackedWidget()
-        for step in self.steps:
-            self.stack.addWidget(step)
+        self.session = Session()
+        self.analyze_tab = AnalyzeTab(self.prefs)
+        self.clips_tab = ClipsTab(self.prefs, self.session)
+        self.select_tab = SelectTab(self.prefs, self.session)
+        self.shorts_tab = ShortsTab(self.prefs)
+        self.steps = (self.analyze_tab, self.clips_tab, self.select_tab, self.shorts_tab)
+        self.tabs = QTabWidget()
+        for step, name, tip in ((self.analyze_tab, "1  Analyze", "Choose a recording and find its clips"),
+                                (self.clips_tab, "2  Clips", "Watch the clips and fix their cuts"),
+                                (self.select_tab, "3  Select", "Choose which clips become reels"),
+                                (self.shorts_tab, "4  Make reels", "Framing, captions and render")):
+            self.tabs.setTabToolTip(self.tabs.addTab(step, name), tip)
+        self._current = self.ANALYZE
+        self._analyzing = False
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.tabs.tabBar().installEventFilter(self)
 
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(12, 10, 12, 6)
-        layout.addWidget(self.header)
-        layout.addWidget(self.stack, stretch=1)
+        layout.addWidget(self.tabs, stretch=1)
         self.setCentralWidget(central)
 
-        self.select_step.chosen.connect(self._analyse)
-        self.analyse_step.finished.connect(self._pick)
-        self.analyse_step.abandoned.connect(lambda: self._go(0))
-        self.pick_step.back.connect(lambda: self._go(0))
-        self.pick_step.proceed.connect(self._make_shorts)
-        self.shorts_step.back.connect(lambda: self._go(2))
-        self.shorts_step.restart.connect(self._restart)
+        self.analyze_tab.finished.connect(self._loaded)
+        self.analyze_tab.running.connect(self._analysis_running)
+        self.session.picks_changed.connect(self._update_tabs)
+        self.select_tab.open_clip.connect(self._open_clip)
+        self.shorts_tab.restart.connect(self._restart)
+        self.shorts_tab.mode_changed.connect(lambda _m: self._update_tabs())
 
         self._build_status_bar()
-        self._go(0)
-        self.resize(1180, 780)
-        self.setMinimumSize(960, 640)
+        self._update_tabs()
+        self.resize(1280, 820)
+        self.setMinimumSize(1000, 680)
+
+    def _update_tabs(self) -> None:
+        loaded = self.session.analysis is not None and not self._analyzing
+        rendering = self.shorts_tab.mode == "rendering"
+        self.tabs.setTabEnabled(self.ANALYZE, not rendering)
+        self.tabs.setTabEnabled(self.CLIPS, loaded and not rendering)
+        self.tabs.setTabEnabled(self.SELECT, loaded and not rendering)
+        self.tabs.setTabEnabled(self.SHORTS, loaded and (bool(self.session.picked) or rendering))
 
     def _go(self, index: int) -> None:
-        for step in self.steps:
-            if step is not self.steps[index]:
-                step.leave()
-        self.stack.setCurrentIndex(index)
-        self.header.set_current(index)
+        self.tabs.setCurrentIndex(index)
 
-    def _analyse(self, source, voice, game) -> None:
-        self._go(1)
-        self.analyse_step.start(source, voice, game)
+    def eventFilter(self, watched, event) -> bool:
+        """A click on another tab while a cut is being edited in tab 2: ask before the tab changes."""
+        if (watched is self.tabs.tabBar() and event.type() == QEvent.Type.MouseButtonPress
+                and self._current == self.CLIPS):
+            index = self.tabs.tabBar().tabAt(event.position().toPoint())
+            if index not in (-1, self.CLIPS) and self.tabs.isTabEnabled(index):
+                self.clips_tab.leave()
+                if not self.clips_tab.finish_edit():
+                    return True
+        return super().eventFilter(watched, event)
 
-    def _pick(self, analysis) -> None:
-        self.pick_step.show_analysis(analysis)
-        self._go(2)
+    def _tab_changed(self, index: int) -> None:
+        previous = self._current
+        if index == previous:
+            return
+        if previous == self.CLIPS and self.clips_tab.editing is not None and not self.clips_tab.finish_edit():
+            self.tabs.blockSignals(True)
+            self.tabs.setCurrentIndex(previous)
+            self.tabs.blockSignals(False)
+            return
+        self.steps[previous].leave()
+        self._current = index
+        if index == self.SHORTS and self.shorts_tab.mode != "rendering":
+            self.shorts_tab.prepare(self.session.analysis, self.session.clips())
 
-    def _make_shorts(self, clips) -> None:
-        self.shorts_step.prepare(self.pick_step.analysis, clips)
-        self._go(3)
+    def _analysis_running(self, on: bool) -> None:
+        self._analyzing = on
+        self._update_tabs()
+
+    def _loaded(self, analysis) -> None:
+        self.session.load(analysis)
+        self._update_tabs()
+        self._go(self.CLIPS)
+
+    def _open_clip(self, index: int) -> None:
+        self._go(self.CLIPS)
+        if self._current == self.CLIPS:
+            self.clips_tab.open_clip(index)
 
     def _restart(self) -> None:
-        self.select_step.reset()
-        self._go(0)
+        self.analyze_tab.reset()
+        self._go(self.ANALYZE)
 
     # -- the strip along the bottom ---------------------------------------
 
