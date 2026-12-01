@@ -278,7 +278,7 @@ class ZoomBar(QWidget):
 
 
 class MainWindow(QMainWindow):
-    """Four tabs: Analyze -> Clips -> Select -> Make reels (see steps.py).
+    """Five tabs: Analyze -> Clips -> Select -> Make reels (see steps.py) -> Upload (upload_tab.py).
 
     Tabs 2 and 3 unlock once a recording is analysed, tab 4 once a clip is
     selected; all three share one Session. While an analysis runs the others
@@ -286,7 +286,7 @@ class MainWindow(QMainWindow):
     only tab 4 stays open. Leaving tab 2 with an unsaved cut asks first.
     """
 
-    ANALYZE, CLIPS, SELECT, SHORTS = range(4)
+    ANALYZE, CLIPS, SELECT, SHORTS, UPLOAD = range(5)
 
     def __init__(self) -> None:
         super().__init__()
@@ -300,12 +300,16 @@ class MainWindow(QMainWindow):
         self.clips_tab = ClipsTab(self.prefs, self.session)
         self.select_tab = SelectTab(self.prefs, self.session)
         self.shorts_tab = ShortsTab(self.prefs)
-        self.steps = (self.analyze_tab, self.clips_tab, self.select_tab, self.shorts_tab)
+        from .upload_tab import UploadTab
+
+        self.upload_tab = UploadTab(self.prefs)
+        self.steps = (self.analyze_tab, self.clips_tab, self.select_tab, self.shorts_tab, self.upload_tab)
         self.tabs = QTabWidget()
         for step, name, tip in ((self.analyze_tab, "1  Analyze", "Choose a recording and find its clips"),
                                 (self.clips_tab, "2  Clips", "Watch the clips and fix their cuts"),
                                 (self.select_tab, "3  Select", "Choose which clips become reels"),
-                                (self.shorts_tab, "4  Make reels", "Framing, captions and render")):
+                                (self.shorts_tab, "4  Make reels", "Framing, captions and render"),
+                                (self.upload_tab, "5  Upload", "Post the reels to YouTube, scheduled one a day")):
             self.tabs.setTabToolTip(self.tabs.addTab(step, name), tip)
         self._current = self.ANALYZE
         self._analyzing = False
@@ -325,6 +329,18 @@ class MainWindow(QMainWindow):
         self.shorts_tab.restart.connect(self._restart)
         self.shorts_tab.mode_changed.connect(lambda _m: self._update_tabs())
 
+        from .settings_dialog import SettingsDialog
+
+        self.settings_dialog = SettingsDialog(self, self.prefs, self.analyze_tab, self.shorts_tab, self.upload_tab)
+        self.upload_tab.settings_requested.connect(self.open_settings)
+        menu = self.menuBar().addMenu("&File")
+        menu.addAction("&Settings…", self.open_settings, "Ctrl+,")
+        menu.addSeparator()
+        menu.addAction("E&xit", self.close, "Ctrl+Q")
+
+        help_menu = self.menuBar().addMenu("&Help")
+        help_menu.addAction("&About", self.about)
+
         self._build_status_bar()
         self._update_tabs()
         self.resize(1280, 820)
@@ -337,6 +353,17 @@ class MainWindow(QMainWindow):
         self.tabs.setTabEnabled(self.CLIPS, loaded and not rendering)
         self.tabs.setTabEnabled(self.SELECT, loaded and not rendering)
         self.tabs.setTabEnabled(self.SHORTS, loaded and (bool(self.session.picked) or rendering))
+        # Needs no recording, only a folder of reels; not while either side is busy writing them.
+        self.tabs.setTabEnabled(self.UPLOAD, not rendering)
+
+    def about(self) -> None:
+        QMessageBox.about(self, f"About {APP_NAME}",
+                          f"<b>{APP_NAME}</b><br>{TAGLINE}.<br><br>Runs on your PC. Nothing goes online "
+                          "except when you press Connect or Upload in tab 5.<br>MIT license.")
+
+    def open_settings(self) -> None:
+        self.settings_dialog.exec()
+        self.prefs.save()
 
     def _go(self, index: int) -> None:
         self.tabs.setCurrentIndex(index)
@@ -365,6 +392,8 @@ class MainWindow(QMainWindow):
         self._current = index
         if index == self.SHORTS and self.shorts_tab.mode != "rendering":
             self.shorts_tab.prepare(self.session.analysis, self.session.clips())
+        if index == self.UPLOAD:
+            self.upload_tab.enter(self.shorts_tab.manifest())
 
     def _analysis_running(self, on: bool) -> None:
         self._analyzing = on

@@ -87,7 +87,7 @@ class Prefs:
     and the app is back to new.
     """
 
-    GROUPS = ("app", "framing", "short", "moments")  # the last two are older builds' groups
+    GROUPS = ("app", "framing", "youtube", "short", "moments")  # the last two are older builds' groups
 
     def __init__(self) -> None:
         self.settings = QSettings(str(settings_file()), QSettings.Format.IniFormat)
@@ -186,6 +186,17 @@ class JobRunner(QObject):
     def stop(self) -> None:
         if self.cancel is not None:
             self.cancel.cancel()
+
+    def wait(self, ms: int) -> bool:
+        """Block until the job has ended, at most `ms`; True when it has (or none was running).
+
+        For closing only: the thread's event loop is told to end once the job returns, so its
+        finished signal is never delivered here.
+        """
+        if self._thread is None:
+            return True
+        self._thread.quit()
+        return self._thread.wait(ms)
 
     def stop_for_close(self) -> None:
         self.stop()
@@ -392,8 +403,7 @@ class AnalyzeTab(Step):
         self.game_combo.currentIndexChanged.connect(self._game_changed)
         row.addWidget(self.game_combo)
         row.addSpacing(12)
-        row.addWidget(QLabel("Language"))
-        self.language_combo = QComboBox()
+        self.language_combo = QComboBox()      # shown in File > Settings (no parent until the dialog takes it)
         for code, name in LANGUAGE_CHOICES:
             self.language_combo.addItem(name, code)
         self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(self.prefs.get("app/language"))))
@@ -401,9 +411,6 @@ class AnalyzeTab(Step):
                                        "it listens for. Auto-Detect: the language you speak in the recording.")
         self.language_combo.currentIndexChanged.connect(
             lambda _i: self.prefs.set("app/language", self.language_combo.currentData()))
-        row.addWidget(self.language_combo)
-        row.addSpacing(12)
-        row.addWidget(QLabel("Min AI score"))
         self.min_ai = QDoubleSpinBox()
         self.min_ai.setRange(5.0, 10.0)
         self.min_ai.setSingleStep(0.5)
@@ -412,7 +419,12 @@ class AnalyzeTab(Step):
         self.min_ai.setToolTip("The AI reviews every candidate (0-10); only moments it scores at least this are "
                                "kept. Moments you marked by saying \"clipar agora\" always stay.")
         self.min_ai.valueChanged.connect(lambda v: self.prefs.set("app/min_ai", round(v * 2) / 2))
-        row.addWidget(self.min_ai)
+        self.options_label = QLabel()
+        self.options_label.setStyleSheet("color: #6f6f6f;")
+        self.options_label.setToolTip("Change them in File → Settings")
+        self.language_combo.currentIndexChanged.connect(self._show_options)
+        self.min_ai.valueChanged.connect(self._show_options)
+        row.addWidget(self.options_label)
         row.addStretch(1)
         self.find_button = _primary("Find clips")
         self.find_button.setToolTip("Listens to the whole recording, looks at it 10 times a second, reads the text on "
@@ -453,8 +465,12 @@ class AnalyzeTab(Step):
         outer.addStretch(2)
         self.reset()
 
+    def _show_options(self, *_ignored) -> None:
+        self.options_label.setText(f"{self.language_combo.currentText()} · AI score ≥ {self.min_ai.value():g}")
+
     def reset(self) -> None:
         self.source = None
+        self._show_options()
         self.player.stop()
         self.player.setSource(QUrl())
         self.preview.setVisible(False)
@@ -1321,12 +1337,13 @@ class SelectTab(Step):
         layout.setContentsMargins(0, 0, 0, 0)
 
         top = QHBoxLayout()
-        top.addWidget(QLabel("Min AI score"))
+        top.addWidget(QLabel("Show AI ≥"))
         self.min_score = QDoubleSpinBox()
         self.min_score.setRange(5.0, 10.0)
         self.min_score.setSingleStep(0.5)
         self.min_score.setDecimals(1)
-        self.min_score.setToolTip("Show only clips the AI scored at least this (checked clips always show)")
+        self.min_score.setToolTip("Show only clips the AI scored at least this (checked clips always show). "
+                                  "What the analysis keeps is set in File → Settings.")
         self.min_score.valueChanged.connect(self._filter)
         top.addWidget(self.min_score)
         top.addWidget(QLabel("Type"))
@@ -1752,15 +1769,16 @@ class ShortsStep(Step):
         right.addLayout(options)
         self.framing_label = _elastic(QLabel())
         right.addWidget(self.framing_label)
-        dest_row = QHBoxLayout()
-        dest_row.addWidget(QLabel("Save to"))
+        # the folder is chosen in File > Settings; these two live there (no parent until the dialog takes them)
         self.dest_edit = QLineEdit(str(prefs.get("app/dest")))
         self.dest_edit.editingFinished.connect(lambda: prefs.set("app/dest", self.dest_edit.text().strip()))
-        dest_row.addWidget(self.dest_edit, 1)
         self.browse_button = QPushButton("Browse…")
         self.browse_button.clicked.connect(self._browse_dest)
-        dest_row.addWidget(self.browse_button)
-        right.addLayout(dest_row)
+        self.dest_label = _elastic(QLabel())
+        self.dest_label.setToolTip("Change it in File → Settings")
+        self.dest_edit.textChanged.connect(self._show_dest)
+        self._show_dest()
+        right.addWidget(self.dest_label)
         self.bar = QProgressBar()
         self.bar.setMinimumHeight(20)
         right.addWidget(self.bar)
@@ -1965,6 +1983,9 @@ class ShortsStep(Step):
 
     # -- render
 
+    def _show_dest(self, *_ignored) -> None:
+        self.dest_label.setText(f"Saving to {self._dest()}")
+
     def _browse_dest(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "Save shorts to", self.dest_edit.text().strip())
         if chosen:
@@ -2064,6 +2085,24 @@ class ShortsStep(Step):
             target.write_text("\n".join(lines), encoding="utf-8")
         except OSError:
             pass
+        # The same, as the manifest tab 5 uploads from.
+        from . import youtube
+
+        rendered = [(self.rendered[c[:2]], c[0], c[1], (c[4] or {}).get("title") or c[3],
+                     (c[4] or {}).get("description", "")) for c in self.clips if c[:2] in self.rendered]
+        try:   # in the folder of the latest render: the one manifest() hands tab 5
+            youtube.record_render(made[-1][0].parent, self.analysis.path, self.analysis.game, rendered)
+        except OSError:
+            pass
+
+    def manifest(self) -> Path | None:
+        """The _shorts.json of the recording rendered in this session, for tab 5 to open."""
+        from . import youtube
+
+        if self.analysis is None or not self.rendered:
+            return None
+        path = youtube.manifest_path(list(self.rendered.values())[-1].parent, self.analysis.path)
+        return path if path.is_file() else None
 
     def _render_failed(self, error: str) -> None:
         QMessageBox.critical(self, APP_NAME, f"The shorts could not be made:\n{error}")

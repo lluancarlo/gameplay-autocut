@@ -1,0 +1,26 @@
+{
+  "_note": "Defaults for tab 5 (Upload to YouTube, see src/youtube.py). Tags and publish time can be changed in the tab; what is changed there is kept in GameplayAutoCut.ini and wins over this file.",
+
+  "tags": ["gta6", "gtavi", "gta", "grandtheftauto", "grandtheftauto6", "ps5", "gameplay", "moments"],
+  "_tags_note": "YouTube allows 500 characters of tags in all.",
+
+  "title_prefix": "[GTAVI]",
+  "title_uppercase": true,
+  "_title_note": "Every title is posted as: title_prefix, the short's title (in capitals when title_uppercase), then hashtags made from the tags above, in order, as many as fit in YouTube's 100 characters (one that does not fit is skipped; shorter ones after it are still tried). The tab edits only the short's own title and shows the result.",
+
+  "category_id": "20",
+  "_category_note": "20 is Gaming. The game title inside Gaming (e.g. Grand Theft Auto VI) is not in YouTube's API: set it in YouTube Studio.",
+
+  "game_title": "Grand Theft Auto VI",
+  "_game_title_note": "Only shown as a reminder after each upload; YouTube's API has no field for it.",
+
+  "made_for_kids": false,
+  "altered_content": false,
+  "_altered_content_note": "Studio's 'Made for kids' and 'Altered or synthetic content' (AI use) answers: status.selfDeclaredMadeForKids and status.containsSyntheticMedia. Not shown in the tab; change them here.",
+
+  "description_footer": "#GTA6 #GTAVI #Shorts",
+  "_description_footer_note": "Added after a blank line to every description (\"\" for none); the AI writes no hashtags. Hashtags in the description are clickable and searchable on Shorts, unlike tags; keep it to 3-5 (YouTube ignores every hashtag of a video with more than 60). Left out if the description already ends with it; the description is cut, never the footer, to stay within 5000 bytes.",
+
+  "publish_time": "18:00",
+  "_publish_time_note": "Local time of day each short goes public; one short per day from the first date picked in the tab."
+}

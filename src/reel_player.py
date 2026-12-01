@@ -343,9 +343,14 @@ class ReelPlayer(QWidget):
         self._load(source, reel, file_mode=False, fps=fps, play=play)
 
     def show_file(self, path: Path, fps: float, play: bool = True) -> None:
-        """Play a rendered reel as it is."""
+        """Play a rendered reel as it is.
+
+        Its length comes from the player. A file already open sends no new durationChanged, so its
+        known duration is used at once; a placeholder that stood in for it would make the bar a
+        billion seconds long (a broken clock, and every click a seek past the end)."""
         self.bar.color = FILE_COLOR
         self._load(path, Reel([(0.0, 1e9)]), file_mode=True, fps=fps, play=play)
+        self._duration(self.player.duration())
 
     def set_framing(self, settings: shorts.Settings, mode: str) -> None:
         self.settings, self.mode = settings, mode
@@ -401,7 +406,8 @@ class ReelPlayer(QWidget):
     def _duration(self, ms: int) -> None:
         if self.file_mode and self.reel is not None and ms > 0:
             self.reel.pieces = [(0.0, ms / 1000)]
-            self.bar.update()
+            self._file_pos = min(self._file_pos, ms / 1000)
+            self._show_time()
 
     # -- transport
 

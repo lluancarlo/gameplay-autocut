@@ -43,3 +43,8 @@ VVideo.ini
 
 # Ad-hoc evaluation runs. eval/baseline/ is committed, runs are not.
 eval/runs/
+
+# YouTube sign-in (tab 5). The app keeps them in GameplayAutoCut-data/youtube/, ignored above;
+# this catches a copy left anywhere else. Either one opens the channel to whoever has it.
+client_secret*.json
+token.json
