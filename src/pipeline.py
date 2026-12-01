@@ -397,8 +397,6 @@ def make_shorts(
     captions: bool = True,
     words: list | None = None,
     subtitles: list | None = None,
-    trim: bool = False,
-    curve: list | None = None,
     voice_track: int | None = None,
     log: Log = _ignore,
     progress: Progress = _ignore,
@@ -407,8 +405,7 @@ def make_shorts(
     """Render each item ({start, end, peak, best_at, menus}) as a finished short: teaser, captions, framing.
 
     `menus` ([start, end) seconds the analysis took out as menus) are always cut, exactly at their edges;
-    trim also cuts the clip's dead seconds (needs `curve`, the analysis' per-second moment curve);
-    voice_track is the player's own microphone track, which the game ducks under."""
+    nothing else is: the clip's bounds, as set in step 2, are what the short keeps. voice_track is the player's own microphone track, which the game ducks under."""
     from . import captions as caption_files, composer, config
     from .moments import audio, motion
 
@@ -422,9 +419,8 @@ def make_shorts(
     done, written = 0.0, []
     log(f"🎬 {_count(len(items), 'short')} from {source.name} · {settings.canvas_w}×{settings.canvas_h} · {mode}"
         + (" · teaser" if teaser else "") + (" · captions" if captions else "")
-        + (" · dead seconds cut" if trim and curve else "") + (" · game ducked under your voice"
+        + (" · game ducked under your voice"
                                                                if voice_track is not None and tracks > 1 else ""))
-    talking = [(w.start, w.end) for w in words or []] + [(s["t"] - 1.0, s["t"] + 1.0) for s in subtitles or []]
     for index, item in enumerate(items, start=1):
         cancel.check()
         start, end = item["start"], item["end"]
@@ -433,16 +429,14 @@ def make_shorts(
         if dest.resolve() == source.resolve():
             raise RuntimeError(f"Output would overwrite the source: {dest}")
         short = composer.Short(start, end, voice_track=voice_track)
-        best, gameplay, segments = plan_pieces(item, talking, curve if trim else None)
+        best, segments = plan_pieces(item)
         if teaser:
             short.teaser_at = best
         if segments != [(start, end)]:
             short.segments = segments
-        menu_cut = (end - start) - sum(b - a for a, b in gameplay)
-        dead_cut = sum(b - a for a, b in gameplay) - sum(b - a for a, b in short.pieces)
+        menu_cut = (end - start) - sum(b - a for a, b in segments)
         log(f"   🎞️  {index}/{len(items)} · {clock(start)} → {clock(end)} ({end - start:.0f}s"
-            + (f", {menu_cut:.0f}s of menu cut" if menu_cut >= 1 else "")
-            + (f", {dead_cut:.0f}s of dead time cut" if dead_cut >= 1 else "") + ")")
+            + (f", {menu_cut:.0f}s of menu cut" if menu_cut >= 1 else "") + ")")
         if mode == "follow":
             short.focus = motion.focus_track(source, start, end, info.width / info.height, cancel)
         if captions:
@@ -460,25 +454,30 @@ def make_shorts(
     return written
 
 
-def plan_pieces(item: dict, talking: list[tuple[float, float]], curve: list | None
-                ) -> tuple[float, list[tuple[float, float]], list[tuple[float, float]]]:
-    """(best second, gameplay pieces, kept pieces) of one short.
+def plan_pieces(item: dict) -> tuple[float, list[tuple[float, float]]]:
+    """(best second, kept pieces) of one short.
 
-    The menus inside the clip go first, cut exactly at their edges; then, with a `curve`, the dead
-    seconds inside each gameplay piece. The best second (the teaser) is never a menu second."""
-    from . import composer
+    Only the menus inside the clip are cut, exactly at their edges. The best second (the teaser) is
+    never a menu second."""
     from .moments.timeline import subtract
 
     start, end = item["start"], item["end"]
     gameplay = subtract(start, end, item.get("menus") or []) or [(start, end)]
     best = item.get("best_at") or item.get("peak") or (start + end) / 2
     best = min(max(best, start + 0.75), end - 0.75)   # bounds may have been moved in step 3
-    best = _onto(best, gameplay)
-    segments = list(gameplay)
-    if curve:
-        segments = [kept for a, b in gameplay
-                    for kept in composer.keep_segments(a, b, curve, talking, [best], composer.trim_settings())]
-    return best, gameplay, segments
+    return _onto(best, gameplay), gameplay
+
+
+def reel_pieces(item: dict, teaser: bool) -> list[tuple[float, float]]:
+    """The recording's seconds a short plays, in order: the teaser (when on), then the clip minus its
+    menus -- what composer.render cuts, so the step 4 player can play the same thing."""
+    from . import composer
+
+    best, segments = plan_pieces(item)
+    if not teaser:
+        return segments
+    at = max(0.0, best - composer.TEASER_S / 2)
+    return [(at, at + composer.TEASER_S)] + segments
 
 
 def _onto(t: float, pieces: list[tuple[float, float]]) -> float:

@@ -103,26 +103,6 @@ def test_snap_to_scene_cuts():
     assert engine._snap_cuts(20.0, 31.0, [29.8], clip) == (20.0, 31.0)
 
 
-TRIM = {"level": 0.25, "min_s": 3, "keep_s": 0.5, "edge_s": 2, "protect_s": 3, "min_length_s": 12}
-
-
-def test_dead_seconds_are_cut_but_not_talk_peak_or_edges():
-    curve = [1.0] * 5 + [0.05] * 8 + [1.0] * 10        # seconds 5-12 dead
-    kept = composer.keep_segments(0, 23, curve, [], [20], TRIM)
-    assert kept == [(0, 5.5), (12.5, 23)]
-    # someone talking at 8 s: the run splits, only the part of 3 s or more is cut
-    kept = composer.keep_segments(0, 23, curve, [(8.0, 8.5)], [20], TRIM)
-    assert kept == [(0, 9.5), (12.5, 23)]                       # 5-6 s too short a run; 9-12 s cut
-    assert composer.keep_segments(0, 23, curve, [(5, 13)], [20], TRIM) == [(0, 23)]
-    assert composer.keep_segments(0, 23, curve, [], [9], TRIM) == [(0, 23)]
-
-
-def test_trim_never_goes_below_min_length():
-    curve = [1.0] * 3 + [0.0] * 10 + [1.0] * 3
-    kept = composer.keep_segments(0, 16, curve, [], [], TRIM)
-    assert sum(b - a for a, b in kept) >= 12
-
-
 def test_captions_follow_the_cuts(tmp_path):
     ws = [Word(14.0, 14.4, "depois", "pt")]
     path = captions.write(tmp_path / "c.ass", 0, 20, voice_words=ws, pieces=[(0, 5), (12, 20)])

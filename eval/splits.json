@@ -25,6 +25,12 @@
       "game": "gta6",
       "split": "train",
       "note": "Loading screen, 3 s of gameplay, then every menu page (English UI): brief, progress, help, settings, game, map."
+    },
+    "gta6-2936531424-280372974-af404613-a979-4181-a9e": {
+      "path": "C:\\Users\\luan_\\Downloads\\2936531424-280372974-af404613-a979-4181-a9e8-edd0f1f8ac84.mp4",
+      "game": "gta6",
+      "split": "tune",
+      "note": "Reels made in the app (labels written by src/evaluation/picks.py)."
     }
   }
 }

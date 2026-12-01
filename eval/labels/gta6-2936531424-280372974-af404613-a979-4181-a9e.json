@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "recording": "gta6-2936531424-280372974-af404613-a979-4181-a9e",
+  "status": "draft",
+  "annotator": "your reels (app)",
+  "duration": 7064.17,
+  "reviewed_spans": [
+    [
+      0.0,
+      7064.17
+    ]
+  ],
+  "non_gameplay": [],
+  "moments": [
+    {
+      "start": 736.78,
+      "end": 779.5,
+      "rating": 3,
+      "label": null,
+      "note": "reel: That truck flipped over in a blink",
+      "source": "reel"
+    },
+    {
+      "start": 2872.01,
+      "end": 2890.71,
+      "rating": 3,
+      "label": null,
+      "note": "reel: Car flipped after police chase",
+      "source": "reel"
+    },
+    {
+      "start": 6141.22,
+      "end": 6151.42,
+      "rating": 3,
+      "label": null,
+      "note": "reel: Red car chase ends in a wreck",
+      "source": "reel"
+    }
+  ],
+  "method": "Written by the app: every clip made into a reel is rating 3, with the cut as rendered. The whole recording counts as reviewed, so clips that were not made into reels count as not picked. Not a complete labelling (good moments you skipped are missing): compare runs, not absolute numbers."
+}

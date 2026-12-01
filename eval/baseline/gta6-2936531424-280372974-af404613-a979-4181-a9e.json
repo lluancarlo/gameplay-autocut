@@ -1,0 +1,497 @@
+{
+ "recording": "gta6-2936531424-280372974-af404613-a979-4181-a9e",
+ "created": "2026-12-01T19:31:17",
+ "code": "2432f41+dirty",
+ "language": "en",
+ "moments": [
+  {
+   "start": 2867.8,
+   "end": 2889.8,
+   "peak": 2881.0,
+   "score": 74,
+   "reasons": [
+    "a car on fire",
+    "fusillade"
+   ],
+   "cut": [],
+   "label": "destruction",
+   "label2": "fire",
+   "level": "high",
+   "explanation": "Destruction (fire) — looks like a car on fire, looks like a car flipping over after a crash, fast movement in the scene"
+  },
+  {
+   "start": 1456.0,
+   "end": 1491.0,
+   "peak": 1487.0,
+   "score": 72,
+   "reasons": [
+    "a gunfight in a video game",
+    "gunshot"
+   ],
+   "cut": [],
+   "label": "combat",
+   "label2": "",
+   "level": "high",
+   "explanation": "Combat — looks like a gunfight in a video game, gunshot for 6s, boom"
+  },
+  {
+   "start": 715.0,
+   "end": 750.0,
+   "peak": 742.0,
+   "score": 64,
+   "reasons": [
+    "a motorcycle jumping in the air"
+   ],
+   "cut": [],
+   "label": "destruction",
+   "label2": "crash",
+   "level": "medium",
+   "explanation": "Destruction (crash) — looks like a car flipping over after a crash, looks like a motorcycle jumping in the air, fast movement in the scene"
+  },
+  {
+   "start": 947.0,
+   "end": 976.0,
+   "peak": 959.0,
+   "score": 58,
+   "reasons": [
+    "machine gun",
+    "loud",
+    "a building collapsing in a video game"
+   ],
+   "cut": [],
+   "label": "combat",
+   "label2": "machine gun",
+   "level": "medium",
+   "explanation": "Combat (machine gun) — machine gun for 14s, looks like a gunfight in a video game, fast movement in the scene"
+  },
+  {
+   "start": 6135.7,
+   "end": 6158.21,
+   "peak": 6148.0,
+   "score": 57,
+   "reasons": [
+    "text on screen"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "escape",
+   "level": "low",
+   "explanation": "Vehicle (escape) — fast movement in the scene, on screen: \"M-merda! Fugiram!\", vehicle for 9s"
+  },
+  {
+   "start": 1282.0,
+   "end": 1302.7,
+   "peak": 1295.0,
+   "score": 56,
+   "reasons": [
+    "a building collapsing in a video game",
+    "fusillade",
+    "loud"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — looks like a building collapsing in a video game, fast movement in the scene, much louder than usual"
+  },
+  {
+   "start": 1092.0,
+   "end": 1127.0,
+   "peak": 1123.0,
+   "score": 50,
+   "reasons": [
+    "loud"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "siren",
+   "level": "medium",
+   "explanation": "Vehicle (siren) — looks like police cars chasing a car, vehicle for 17s, police car siren for 4s"
+  },
+  {
+   "start": 5477.0,
+   "end": 5487.0,
+   "peak": 5480.0,
+   "score": 49,
+   "reasons": [
+    "a motorcycle jumping in the air",
+    "boom"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "motorcycle",
+   "level": "medium",
+   "explanation": "Vehicle (motorcycle) — looks like a motorcycle jumping in the air, vehicle for 3s, fast movement in the scene"
+  },
+  {
+   "start": 5293.3,
+   "end": 5325.3,
+   "peak": 5306.0,
+   "score": 48,
+   "reasons": [
+    "loud",
+    "a building collapsing in a video game"
+   ],
+   "cut": [
+    [
+     5311,
+     5321
+    ]
+   ],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — much louder than usual, looks like a building collapsing in a video game, sudden change on screen"
+  },
+  {
+   "start": 3418.4,
+   "end": 3440.4,
+   "peak": 3430.0,
+   "score": 48,
+   "reasons": [
+    "a person jumping into water"
+   ],
+   "cut": [],
+   "label": "unusual",
+   "label2": "water",
+   "level": "low",
+   "explanation": "Unusual (water) — looks like a person jumping into water, fast movement in the scene, vehicle"
+  },
+  {
+   "start": 1318.5,
+   "end": 1361.3,
+   "peak": 1352.0,
+   "score": 48,
+   "reasons": [
+    "boom"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "siren",
+   "level": "medium",
+   "explanation": "Vehicle (siren) — vehicle for 5s, police car siren for 2s, looks like police cars chasing a car"
+  },
+  {
+   "start": 5713.6,
+   "end": 5735.6,
+   "peak": 5727.0,
+   "score": 48,
+   "reasons": [
+    "loud"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — fast movement in the scene, much louder than usual, looks like a building collapsing in a video game"
+  },
+  {
+   "start": 4459.0,
+   "end": 4489.84,
+   "peak": 4480.0,
+   "score": 46,
+   "reasons": [
+    "fusillade"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — fast movement in the scene, much louder than usual, looks like a gunfight in a video game"
+  },
+  {
+   "start": 4155.8,
+   "end": 4182.8,
+   "peak": 4171.0,
+   "score": 44,
+   "reasons": [
+    "loud"
+   ],
+   "cut": [
+    [
+     4162,
+     4167
+    ]
+   ],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — much louder than usual, sudden change on screen"
+  },
+  {
+   "start": 6780.4,
+   "end": 6802.4,
+   "peak": 6793.0,
+   "score": 42,
+   "reasons": [
+    "a motorcycle jumping in the air",
+    "fusillade"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "motorcycle",
+   "level": "high",
+   "explanation": "Vehicle (motorcycle) — looks like a motorcycle jumping in the air, vehicle for 10s, fast movement in the scene"
+  },
+  {
+   "start": 6554.55,
+   "end": 6576.9,
+   "peak": 6570.0,
+   "score": 41,
+   "reasons": [
+    "loud"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — much louder than usual, fast movement in the scene, sudden change on screen"
+  },
+  {
+   "start": 5135.0,
+   "end": 5157.6,
+   "peak": 5149.0,
+   "score": 40,
+   "reasons": [
+    "loud",
+    "a building collapsing in a video game"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — much louder than usual, looks like a building collapsing in a video game, looks like a gunfight in a video game"
+  },
+  {
+   "start": 1933.0,
+   "end": 1955.5,
+   "peak": 1948.0,
+   "score": 38,
+   "reasons": [
+    "a building collapsing in a video game"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "",
+   "level": "medium",
+   "explanation": "Vehicle — looks like a police helicopter in the sky, vehicle for 13s, looks like a car chase in a video game"
+  },
+  {
+   "start": 2600.0,
+   "end": 2635.0,
+   "peak": 2632.0,
+   "score": 37,
+   "reasons": [
+    "boom"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "",
+   "level": "medium",
+   "explanation": "Vehicle — vehicle for 21s, fast movement in the scene, looks like a car on fire"
+  },
+  {
+   "start": 3647.0,
+   "end": 3670.9,
+   "peak": 3658.0,
+   "score": 37,
+   "reasons": [
+    "loud"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "",
+   "level": "low",
+   "explanation": "Vehicle — vehicle for 12s, fast movement in the scene, much louder than usual"
+  },
+  {
+   "start": 5653.88,
+   "end": 5676.0,
+   "peak": 5667.0,
+   "score": 36,
+   "reasons": [],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — vehicle for 2s, looks like a car chase in a video game, looks like a car flipping over after a crash"
+  },
+  {
+   "start": 105.6,
+   "end": 127.6,
+   "peak": 119.0,
+   "score": 36,
+   "reasons": [
+    "a building collapsing in a video game"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — looks like a building collapsing in a video game, fast movement in the scene, sudden change on screen"
+  },
+  {
+   "start": 35.3,
+   "end": 57.3,
+   "peak": 49.0,
+   "score": 34,
+   "reasons": [
+    "a building collapsing in a video game",
+    "fusillade"
+   ],
+   "cut": [],
+   "label": "combat",
+   "label2": "fusillade",
+   "level": "medium",
+   "explanation": "Combat (fusillade) — fusillade for 3s, looks like a building collapsing in a video game, sudden change on screen"
+  },
+  {
+   "start": 2733.7,
+   "end": 2755.7,
+   "peak": 2745.0,
+   "score": 32,
+   "reasons": [
+    "loud",
+    "explosion"
+   ],
+   "cut": [],
+   "label": "combat",
+   "label2": "explosion",
+   "level": "low",
+   "explanation": "Combat (explosion) — explosion for 2s, machine gun, much louder than usual"
+  },
+  {
+   "start": 355.0,
+   "end": 377.0,
+   "peak": 368.0,
+   "score": 30,
+   "reasons": [
+    "loud",
+    "police cars chasing a car"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — much louder than usual, sudden change on screen, looks like a car chase in a video game"
+  },
+  {
+   "start": 4930.9,
+   "end": 4952.9,
+   "peak": 4946.0,
+   "score": 30,
+   "reasons": [
+    "loud",
+    "a building collapsing in a video game"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "",
+   "level": "low",
+   "explanation": "Vehicle — vehicle for 6s, much louder than usual, looks like a building collapsing in a video game"
+  },
+  {
+   "start": 2666.0,
+   "end": 2694.8,
+   "peak": 2686.0,
+   "score": 28,
+   "reasons": [
+    "loud"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "",
+   "level": "low",
+   "explanation": "Vehicle — vehicle for 7s, looks like a car chase in a video game, fast movement in the scene"
+  },
+  {
+   "start": 4519.3,
+   "end": 4541.3,
+   "peak": 4533.0,
+   "score": 25,
+   "reasons": [
+    "loud"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — much louder than usual, sudden change on screen, looks like a gunfight in a video game"
+  },
+  {
+   "start": 6590.86,
+   "end": 6617.7,
+   "peak": 6610.0,
+   "score": 25,
+   "reasons": [
+    "loud"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — much louder than usual, fast movement in the scene, looks like a car chase in a video game"
+  },
+  {
+   "start": 1968.7,
+   "end": 2024.7,
+   "peak": 2016.0,
+   "score": 24,
+   "reasons": [
+    "loud"
+   ],
+   "cut": [
+    [
+     1981,
+     2015
+    ]
+   ],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — sudden change on screen, much louder than usual, vehicle"
+  },
+  {
+   "start": 2511.7,
+   "end": 2533.7,
+   "peak": 2524.0,
+   "score": 24,
+   "reasons": [
+    "loud"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — much louder than usual, sudden change on screen, vehicle"
+  },
+  {
+   "start": 3003.0,
+   "end": 3038.0,
+   "peak": 3036.0,
+   "score": 24,
+   "reasons": [
+    "fusillade"
+   ],
+   "cut": [],
+   "label": "vehicle",
+   "label2": "siren",
+   "level": "medium",
+   "explanation": "Vehicle (siren) — vehicle for 10s, police car siren for 11s, looks like police cars chasing a car"
+  },
+  {
+   "start": 5332.0,
+   "end": 5363.95,
+   "peak": 5337.0,
+   "score": 23,
+   "reasons": [
+    "a building collapsing in a video game"
+   ],
+   "cut": [],
+   "label": "unlabelled",
+   "label2": "",
+   "level": "",
+   "explanation": "No clear event — fast movement in the scene, looks like a building collapsing in a video game, vehicle for 2s"
+  }
+ ]
+}

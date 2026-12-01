@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from src.moments import engine, judge, ocr, speech, voice
 from src.moments.speech import Word
@@ -136,3 +137,77 @@ def test_old_data_folder_and_settings_are_adopted_after_the_rename(tmp_path, mon
     assert gui.settings_file() == tmp_path / "GameplayAutoCut.ini"
     assert "zoom=0.4" in (tmp_path / "GameplayAutoCut.ini").read_text(encoding="utf-8")
     assert config._data_root() == tmp_path / "GameplayAutoCut-data"   # second start: nothing to move
+
+
+# -- prompt v4: reasoning first, a timeline, frames packed around the peak, answers by frame number ------
+
+
+def test_the_model_writes_what_happens_and_why_before_the_score():
+    order = list(judge.SCHEMA["properties"])
+    assert order.index("what_happens") < order.index("why") < order.index("score") < order.index("title")
+    assert order == judge.SCHEMA["required"]
+
+
+def test_frames_are_packed_around_the_peak_and_spread_from_second_0():
+    plan = judge.frame_plan(40.0, 20.0, 16, 8, 0.4)
+    assert plan[0] == 0.0 and len(plan) <= 16
+    near = [x for x in plan if 18.5 <= x <= 21.5]
+    assert len(near) >= 8 and all(round(b - a, 1) >= 0.4 for a, b in zip(near, near[1:]))
+    assert judge.frame_plan(40.0, None, 16, 8, 0.4) == [round(i * 2.5, 1) for i in range(16)]   # no peak: all spread
+    assert max(judge.frame_plan(10.0, 9.9, 16, 8, 0.4)) <= 9.95                                # never past the end
+
+
+def test_gameplay_seconds_through_the_pieces():
+    pieces = [(90.0, 105.0), (110.0, 130.0)]
+    assert judge.to_gameplay(100.0, pieces) == 10.0
+    assert judge.to_gameplay(112.0, pieces) == 17.0
+    assert judge.to_gameplay(107.0, pieces) == pytest.approx(14.95)    # inside the menu: the edge before it
+    assert judge.to_real(judge.to_gameplay(120.0, pieces), pieces) == 120.0
+
+
+def test_answers_by_frame_number_become_seconds():
+    at = [0.0, 2.5, 19.4, 19.8, 20.2]
+    answer = judge.finish({"action_starts_frame": 3, "best_moment_frame": 4}, at, 90.0, [(90.0, 130.0)])
+    assert answer["action_starts_at"] == 19.4 and answer["best_moment_at"] == 19.8 and answer["window_start"] == 90.0
+    wild = judge.finish({"action_starts_frame": 99, "best_moment_frame": "x"}, at, 90.0, [(90, 100), (105, 130)])
+    assert wild["action_starts_at"] == 20.2 and wild["best_moment_at"] == 19.4 and len(wild["pieces"]) == 2
+
+
+def test_the_timeline_lines_up_sounds_words_text_and_frames():
+    import numpy as np
+
+    probs = np.zeros(200)
+    probs[108] = 0.9
+    names = [""] * 200
+    names[108] = "Smash, crash"
+    signals = SimpleNamespace(sounds={"crash": (probs, names)}, present=0.3,
+                              seen=(np.full(200, 0.8), ["a car crash"] * 200))
+    heard = voice.Voice("mixed", player_words=[Word(109.2, 109.6, "caralho", "pt")])
+    screen = ocr.ScreenText(0.5, [{"t": 110, "text": "M-merda! Fugiram!", "zone": "subtitle"},
+                                  {"t": 112, "text": "M-merda! Fugiram!", "zone": "subtitle"}])
+    moment = SimpleNamespace(explanation="", peak=108.0)
+    rows = judge.timeline(moment, [(100.0, 115.0)], heard, screen, signals, at=[0.0, 8.0, 8.4])
+    text = "\n".join(rows)
+    assert '  8s [frame 2, 3]: sound: smash 0.9' in text and "strongest second" in text
+    assert 'player: "caralho"' in text and text.count("Fugiram") == 1       # repeated text: once
+    assert text.count("looks like a car crash") == 1                          # said again only when it changes
+
+
+def test_frames_at_picks_the_asked_seconds(tmp_path):
+    from src import video_io
+
+    clip = tmp_path / "c.mp4"
+    import subprocess
+
+    subprocess.run([video_io.ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "testsrc=s=320x180:r=30:d=6", "-pix_fmt", "yuv420p", str(clip)], check=True)
+    pictures, at = judge.gameplay_frames_at(clip, [(0.0, 2.0), (3.0, 6.0)], [0.0, 1.0, 1.4, 2.5, 4.9], 160,
+                                            video_io.Canceller())
+    assert at == [0.0, 1.0, 1.4, 2.5, 4.9] and len(pictures) == 5
+    assert all(p[:2] == b"\xff\xd8" for p in pictures)
+
+
+def test_frame_answers_are_held_to_the_frames_shown():
+    schema = judge.schema_for(15)
+    assert schema["properties"]["best_moment_frame"]["maximum"] == 15
+    assert "maximum" not in judge.SCHEMA["properties"]["best_moment_frame"]       # the shared schema is untouched

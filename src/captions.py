@@ -119,7 +119,7 @@ def write(path: Path, start: float, end: float, *, voice_words: list | None = No
           subtitles: list[dict] | None = None, offset: float = 0.0, follow: bool = False,
           pieces: list[tuple[float, float]] | None = None) -> Path | None:
     """The .ass for one short, or None when there is nothing to show. `pieces` are the parts of
-    [start, end] the short keeps (dead seconds cut out); times follow them."""
+    [start, end] the short keeps (menus cut out); times follow them."""
     pieces = pieces or [(start, end)]
     events = voice_events(voice_words or [], pieces, offset)
     events += game_events(game_lines(subtitles or []), pieces, offset)

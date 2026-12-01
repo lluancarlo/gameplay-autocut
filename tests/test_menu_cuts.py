@@ -65,21 +65,11 @@ def test_dossier_leaves_out_what_was_said_during_the_menu():
 
 def test_menus_are_cut_from_the_short_and_the_teaser_is_never_a_menu():
     item = {"start": 100.0, "end": 130.0, "peak": 108.0, "best_at": None, "menus": [[105, 112], [400, 410]]}
-    best, gameplay, segments = pipeline.plan_pieces(item, [], None)
-    assert gameplay == [(100.0, 105.0), (112.0, 130.0)] and segments == gameplay
+    best, segments = pipeline.plan_pieces(item)
+    assert segments == [(100.0, 105.0), (112.0, 130.0)]
     assert not 105 <= best < 112
     plain = {"start": 100.0, "end": 130.0, "peak": 108.0}
-    assert pipeline.plan_pieces(plain, [], None)[2] == [(100.0, 130.0)]
-
-
-def test_dead_seconds_are_trimmed_inside_each_gameplay_piece():
-    curve = [1.0] * 200
-    curve[115:123] = [0.0] * 8
-    item = {"start": 100.0, "end": 140.0, "peak": 102.0, "menus": [[105, 110]]}
-    _best, gameplay, segments = pipeline.plan_pieces(item, [], curve)
-    assert gameplay == [(100.0, 105.0), (110.0, 140.0)]
-    assert segments[0] == (100.0, 105.0) and len(segments) == 3
-    assert all(not (105 <= a < 110) for a, _b in segments)
+    assert pipeline.plan_pieces(plain)[1] == [(100.0, 130.0)]
 
 
 # -- the engine ----------------------------------------------------------------------------------------
@@ -133,3 +123,18 @@ def test_the_second_after_a_menu_never_peaks_alone():
     assert curves["loudness"].tolist() == [0.2, 0.3, 0.3, 0.4, 0.5]
     assert curves["speech"].tolist() == [0.0, 0.0, 0.0, 0.8, 0.0]
     engine._bridge_joins(curves, [0, 99])          # edges and joins past the end are fine
+
+
+def test_the_title_language_is_the_one_picked_or_the_one_spoken():
+    words = [Word(1, 1.2, "caraca", "pt"), Word(2, 2.2, "mano", ""), Word(3, 3.1, "wow", "en")]
+    assert engine._title_language("it", words, "pt") == "it"
+    assert engine._title_language("auto", words, "pt") == "pt"          # "" = the recording's main language
+    assert engine._title_language("auto", [], "") == "en"
+
+
+def test_the_ai_writes_in_the_chosen_language_and_reviews_every_candidate():
+    assert judge.language({"language": "en"})["name"] == "English"
+    assert judge.language({})["name"] == "Brazilian Portuguese"
+    text = judge.PROMPT.format(dossier="d", count=1, frame_list="1: 0.0", peak="0", game="GTA 6",
+                               lang_name="Italian", creator="an Italian creator", examples='"x"')
+    assert "natural Italian" in text and "one sentence in Italian" in text and "Brazilian" not in text

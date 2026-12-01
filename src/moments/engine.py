@@ -62,6 +62,8 @@ class Analysis:
     menus: list = field(default_factory=list)          # [start, end) seconds taken out as menus; cut from the shorts
     game: str = ""                                     # the config/games.json id the recording was analysed as
     waveform: dict | None = None                       # {"rate", "game", "voice"}: peak levels to draw (signals.envelope)
+    title_language: str = ""                           # the language of the AI's titles and descriptions
+    min_ai: float | None = None                        # moments the AI scored below this were dropped
 
     def to_json(self) -> dict:
         return {"path": str(self.path), "duration": self.duration, "language": self.language,
@@ -291,7 +293,7 @@ def _motion(path: Path, moments: list[Moment], ctx, log, span: Span, cancel, tl:
     The moments are on the gameplay timeline; the flow is measured on the recording, over the longest
     stretch of the moment that is gameplay (a map has no motion worth knowing)."""
     mcfg = ctx.cfg["visual"]["motion"]
-    top = sorted(moments, key=lambda m: -m.score)[: int(mcfg["top"])]
+    top = sorted(moments, key=lambda m: -m.score)[: int(mcfg.get("top") or 0) or len(moments)]
     if not top:
         return
     try:
@@ -299,7 +301,7 @@ def _motion(path: Path, moments: list[Moment], ctx, log, span: Span, cancel, tl:
         aspect = info.width / info.height if info.height else 16 / 9
     except Exception:  # noqa: BLE001
         aspect = 16 / 9
-    log(f"   🌊 Measuring motion in the top {len(top)} moments…")
+    log(f"   🌊 Measuring motion in {len(top)} moments…")
     for index, moment in enumerate(top, start=1):
         cancel.check()
         pieces = tl.pieces(tl.to_real(moment.start), tl.to_real(moment.end, end=True))
@@ -496,6 +498,19 @@ def _fit(probs: np.ndarray, names: list[str], n: int) -> tuple[np.ndarray, list[
     return probs, names
 
 
+def _judge_signals(sounds: dict, vis, tl: Timeline, cfg: dict) -> SimpleNamespace:
+    """What the AI review's timeline reads, second by second on the real timeline: each sound group's
+    probability and AudioSet class, and what the picture looks like most (with how strongly)."""
+    seen = None
+    if vis is not None and vis.relative:
+        names = list(vis.relative)
+        stack = np.stack([vis.relative[k] for k in names])
+        strongest = stack.argmax(axis=0)
+        phrases = np.array([vis.describe.get(names[i], names[i]) for i in strongest], dtype=object)
+        seen = (tl.expand(stack.max(axis=0)), list(tl.expand(phrases, fill="")))
+    return SimpleNamespace(sounds=sounds, seen=seen, present=float(cfg["labels"]["present"]))
+
+
 def fuse(curves: dict[str, np.ndarray], cfg: dict,
          suppress: np.ndarray | None = None) -> tuple[np.ndarray, dict[str, float]]:
     """The hype curve: weighted curves, a bonus where several agree, smoothed.
@@ -546,6 +561,18 @@ def _bridge_joins(curves: dict[str, np.ndarray], joins: list[int]) -> None:
                     curve[j] = min(curve[j], min(around))
 
 
+def _title_language(choice: str, player_words: list, language_detected: str) -> str:
+    """The language the AI writes in: the one picked, or ("auto") the one the player speaks most."""
+    if choice in judge.LANGUAGES:
+        return choice
+    counts: dict[str, int] = {}
+    for word in player_words:
+        lang = (word.lang or language_detected or "")[:2]
+        counts[lang] = counts.get(lang, 0) + 1
+    spoken = [k for k in sorted(counts, key=lambda k: -counts[k]) if k in judge.LANGUAGES]
+    return spoken[0] if spoken else "en"
+
+
 def _to_real(moment: Moment, tl: Timeline) -> None:
     """A moment found on the gameplay timeline, moved onto the recording. A bound at a join stays on the
     gameplay side of the menu: the start after it, the end before it."""
@@ -577,6 +604,8 @@ def find_moments(
     track: int = 0,
     voice_track: int | None = None,
     game: str | None = None,
+    language: str = "auto",
+    min_ai: float | None = None,
     log=_ignore,
     progress=_ignore,
     cancel: video_io.Canceller | None = None,
@@ -589,6 +618,10 @@ def find_moments(
     someone speaks or something happens) -> whose voice it is -> curves ->
     candidates -> labels -> motion -> AI review. `review_skip` (a
     threading.Event) ends the AI review early and keeps what it has.
+
+    `language` is what the AI writes titles and descriptions in ("pt", "en", "it"), or "auto" for the
+    language the player speaks. With `min_ai`, every candidate is reviewed and only those the AI scores at
+    least that (0-10) are returned -- moments it did not get to are dropped, "clipar agora" ones always stay.
 
     `game` is an id from config/games.json (None: the default game). For a game
     with a menu detector, the menu seconds are taken out first and the moments
@@ -626,7 +659,7 @@ def find_moments(
     if voice_index != track:
         (cache / "voice").mkdir(exist_ok=True)
         reaction_tags = _sounds(voice_samples, cache / "voice", log, whole.slice(0.22, 0.27), cancel)
-    language, words, marks = _speech(voice_samples, cache, log, whole.slice(0.27, 0.55), cancel)
+    language_code, words, marks = _speech(voice_samples, cache, log, whole.slice(0.27, 0.55), cancel)
     seen = _vision(path, duration, cache, cfg.get("vision", {}), log, whole.slice(0.55, 0.72), cancel)
 
     # -- the gameplay timeline: everything below works on it until the moments are moved back -----------
@@ -636,7 +669,7 @@ def find_moments(
     if m == 0:   # nothing but menus: nothing to clip
         log("   🗺️  The whole recording is menus and maps: no moments")
         whole.done()
-        return Analysis(path, duration, language, [], [0.0] * n, cache, {"menu": menu_mask.astype(float).tolist()},
+        return Analysis(path, duration, language_code, [], [0.0] * n, cache, {"menu": menu_mask.astype(float).tolist()},
                         None, markers=marks, menus=[[a, b] for a, b in tl.menus], game=profile.id,
                         waveform=waveform)
     if tl.cut:
@@ -652,6 +685,7 @@ def find_moments(
     groups = {name: sounds.group(reaction_tags if name == "reaction" else tagged, names)
               for name, names in cfg["sound_groups"].items()}
     groups = {name: _fit(probs, names, n) for name, (probs, names) in groups.items()}
+    heard_by_second = dict(groups)   # on the real timeline, for the AI review's timeline
     groups = {name: (tl.condense(probs), tl.condense(names)) for name, (probs, names) in groups.items()}
     action = np.maximum(groups["gunfire"][0], groups["explosion"][0])
     action_labels = [g if a >= e else x for a, e, g, x in
@@ -680,8 +714,11 @@ def find_moments(
 
     g_words = tl.words(words)
     g_player = tl.words(heard.player_words)
+    title_language = _title_language(language, heard.player_words, language_detected=language_code)
     hits: list = []
-    phrases = {p: w for lang in cfg["keywords"].values() for p, w in lang.items()}
+    # Reaction words of the chosen language only ("caraca" means nothing in an English stream).
+    phrases = {p: w for lang, table in cfg["keywords"].items()
+               if lang == title_language or title_language not in cfg["keywords"] for p, w in table.items()}
     if g_player:
         curves["speech"] = signals.speech(g_player, m, cfg["speech"])
         curves["keywords"], hits = signals.keywords(g_player, m, phrases)
@@ -769,10 +806,18 @@ def find_moments(
 
     review = None
     if cfg.get("judge", {}).get("enabled", False) and moments:
-        jcfg = dict(cfg["judge"], game=profile.judge_name,
-                    cache_tag="" if profile.id == games.default_id() else f"-{profile.id}")
+        jcfg = dict(cfg["judge"], game=profile.judge_name, language=title_language,
+                    cache_tag=("" if profile.id == games.default_id() else f"-{profile.id}")
+                    + ("" if title_language == "pt" else f"-{title_language}"))
         review = judge.review(path, duration, moments, heard, screen, jcfg, cache, menus=tl.menus, log=log,
-                              progress=whole.slice(0.84, 0.995).counting(), cancel=cancel, skip=review_skip)
+                              progress=whole.slice(0.84, 0.995).counting(), cancel=cancel, skip=review_skip,
+                              signals=_judge_signals(heard_by_second, vis, tl, cfg))
+    if min_ai is not None and review is not None:
+        reviewed = sum(1 for k in moments if k.ai and k.ai.get("score") is not None)
+        moments = [k for k in moments if k.marked is not None
+                   or (k.ai and k.ai.get("score") is not None and float(k.ai["score"]) >= min_ai)]
+        review.update(min_ai=min_ai, kept=len(moments), candidates=reviewed)
+        log(f"   🎯 {len(moments)} moments with AI score ≥ {min_ai:g}")
     if seen is not None:
         cuts = visual.scene_cuts(seen, cfg["clip"]["scene_cut"]["threshold"])
         for moment in moments:
@@ -800,7 +845,7 @@ def find_moments(
     if screen is not None and summary is not None:
         summary["text_events"] = len(text_events)
     subtitles = [l for l in screen.lines if l["zone"] == "subtitle"] if screen is not None else []
-    return Analysis(path, duration, language, moments, tl.expand(curve).round(4).tolist(), cache, shown, summary,
+    return Analysis(path, duration, language_code, moments, tl.expand(curve).round(4).tolist(), cache, shown, summary,
                     voice=heard.summary(), review=review, player_words=list(heard.player_words),
                     subtitles=subtitles, markers=marks, menus=[[a, b] for a, b in tl.menus], game=profile.id,
-                    waveform=waveform)
+                    waveform=waveform, title_language=title_language, min_ai=min_ai)

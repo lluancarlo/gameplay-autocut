@@ -66,7 +66,7 @@ MODELS = {
     },
 }
 MODEL = MODELS["4b"]
-PROMPT_VERSION = "v3"   # part of the cache key: a new prompt is a new review
+PROMPT_VERSION = "v5"   # part of the cache key: a new prompt is a new review (v4: the uncritical first try)
 
 
 def model_for(cfg: dict) -> dict:
@@ -79,16 +79,20 @@ EVENTS = ("chase", "escape", "crash", "shootout", "explosion", "stunt", "funny",
           "mission", "exploration", "dialogue", "other")
 SCHEMA = {
     "type": "object",
+    # The order is the order the model writes in: what it sees and why, THEN the score. A small model that
+    # writes the number first commits to it and argues for it afterwards.
     "properties": {
+        "what_happens": {"type": "string"},
+        "why": {"type": "string"},
         "score": {"type": "integer", "minimum": 0, "maximum": 10},
         "event": {"type": "string", "enum": list(EVENTS)},
+        "action_starts_frame": {"type": "integer", "minimum": 1},
+        "best_moment_frame": {"type": "integer", "minimum": 1},
         "title": {"type": "string"},
         "description": {"type": "string"},
-        "action_starts_at": {"type": "integer"},
-        "best_moment_at": {"type": "integer"},
-        "why": {"type": "string"},
     },
-    "required": ["score", "event", "title", "description", "action_starts_at", "best_moment_at", "why"],
+    "required": ["what_happens", "why", "score", "event", "action_starts_frame", "best_moment_frame", "title",
+                 "description"],
 }
 PAIR_SCHEMA = {
     "type": "object",
@@ -181,7 +185,7 @@ def parse(text: str) -> dict:
     data["score"] = max(0, min(10, int(data.get("score", 0))))
     if data.get("event") not in EVENTS:
         data["event"] = "other"
-    for key in ("title", "description", "why"):
+    for key in ("title", "description", "why", "what_happens"):
         data[key] = str(data.get(key, "")).strip()
     return data
 
@@ -206,12 +210,160 @@ def frames(path: Path, start: float, end: float, count: int, width: int, cancel:
     return pictures
 
 
+FRAME_RATE = 10   # frames are picked on a 0.1 s grid
+
+
+def frames_at(path: Path, start: float, end: float, offsets: list[float], width: int,
+              cancel: video_io.Canceller) -> tuple[list[bytes], list[float]]:
+    """JPEG frames at `offsets` seconds into [start, end), in one ffmpeg call, and the offset each one is at.
+
+    The piece is resampled to a 0.1 s grid and only the wanted grid frames are encoded."""
+    length = max(0.1, end - start)
+    last = max(0, int(length * FRAME_RATE) - 1)
+    wanted = sorted({min(max(0, int(round(o * FRAME_RATE))), last) for o in offsets})
+    if not wanted:
+        return [], []
+    pick = "+".join(f"eq(n,{k})" for k in wanted)
+    # -t goes BEFORE -i (it limits what is read) and -frames:v stops at the last wanted frame: with most
+    # frames dropped by select, an output -t is never reached and ffmpeg would decode to the end of the file.
+    args = [video_io.ffmpeg_exe(), "-nostdin", "-loglevel", "error", "-ss", f"{max(0.0, start):.2f}",
+            "-t", f"{length:.2f}", "-i", str(path), "-map", "0:v:0",
+            "-vf", f"fps={FRAME_RATE},select='{pick}',scale={width}:-2",
+            "-fps_mode", "passthrough", "-frames:v", str(len(wanted)), "-q:v", "5", "-f", "image2pipe",
+            "-c:v", "mjpeg", "-"]
+    code, out, _err = video_io._capture(args, cancel, text=False)
+    if code != 0:
+        return [], []
+    pictures = _split_jpegs(out)
+    return pictures, [k / FRAME_RATE for k in wanted[:len(pictures)]]
+
+
+def _split_jpegs(out: bytes) -> list[bytes]:
+    pictures, cursor = [], 0
+    while True:
+        begin = out.find(b"\xff\xd8", cursor)
+        finish = out.find(b"\xff\xd9", begin + 2)
+        if begin < 0 or finish < 0:
+            return pictures
+        pictures.append(out[begin:finish + 2])
+        cursor = finish + 2
+
+
+def to_gameplay(t: float, pieces: list) -> float:
+    """Seconds in the recording -> seconds into the gameplay of a clip (the nearest piece edge when in a gap)."""
+    offset, best = 0.0, None
+    for a, b in pieces:
+        if a <= t < b:
+            return offset + t - a
+        distance, edge = (a - t, offset) if t < a else (t - b, offset + (b - a) - 0.05)
+        if best is None or distance < best[0]:
+            best = (distance, edge)
+        offset += b - a
+    return max(0.0, best[1]) if best else 0.0
+
+
+def frame_plan(length: float, peak: float | None, count: int, burst: int, step: float) -> list[float]:
+    """Gameplay seconds to show: `count - burst` spread from second 0 over the clip, and `burst` packed
+    `step` apart around `peak` -- a one-second flip falls between frames 2-3 s apart, not between these."""
+    burst = burst if peak is not None else 0
+    spread = max(1, count - burst)
+    near = [peak + (j - (burst - 1) / 2) * step for j in range(burst)] if burst else []
+    near = [min(max(x, 0.0), max(0.0, length - 0.05)) for x in near]
+    even = [i * length / spread for i in range(spread)]
+    even = [x for x in even if all(abs(x - y) > step * 0.75 for y in near)]
+    return sorted(set(round(x, 1) for x in even + near))
+
+
+def gameplay_frames_at(path: Path, pieces: list, offsets: list[float], width: int, cancel
+                       ) -> tuple[list[bytes], list[float]]:
+    """Frames at gameplay `offsets` of a clip made of `pieces`, and the gameplay second of each."""
+    pictures, times, base = [], [], 0.0
+    for a, b in pieces:
+        mine = [o - base for o in offsets if base <= o < base + (b - a)]
+        if mine:
+            got, at = frames_at(path, a, b, mine, width, cancel)
+            pictures += got
+            times += [base + x for x in at]
+        base += b - a
+    return pictures, times
+
+
 def _clock(seconds: float) -> str:
     s = int(seconds)
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60:02d}:{s % 60:02d}"
 
 
-def dossier(moment, start: float, end: float, heard, screen, game: str, pieces: list | None = None) -> str:
+def _quote(text: str, limit: int = 140) -> str:
+    text = " ".join(str(text).split())
+    return '"' + (text[:limit - 1] + "…" if len(text) > limit else text) + '"'
+
+
+def _sound_name(name: str) -> str:
+    """'Gunshot, gunfire' -> 'gunshot'; 'Police car (siren)' -> 'police car siren'."""
+    return name.split(",")[0].replace("(", "").replace(")", "").strip().lower()
+
+
+def timeline(moment, pieces: list, heard, screen, signals=None, at: list[float] | None = None,
+             limit: int = 4000) -> list[str]:
+    """Second by second (gameplay seconds of the clip), only where something is known: the sounds, what the
+    picture looks like, what the player and the characters say, the text on screen, and which frames were
+    taken there."""
+    sounds = getattr(signals, "sounds", None) or {}
+    seen = getattr(signals, "seen", None)
+    present = getattr(signals, "present", 0.3)
+    peak = getattr(moment, "peak", None)
+    shown: set[str] = set()
+    last_look = ""
+    rows, offset = [], 0.0
+    for a, b in pieces:
+        r = int(a)
+        while r < b:
+            g = offset + max(0.0, r - a)
+            items = []
+            heard_here = []
+            for _group, (probs, names) in sounds.items():
+                if 0 <= r < len(probs) and probs[r] >= present and names[r]:
+                    heard_here.append((float(probs[r]), _sound_name(names[r])))
+            if heard_here:
+                best = sorted(heard_here, reverse=True)[:3]
+                items.append("sound: " + ", ".join(f"{name} {p:.1f}" for p, name in best))
+            if seen is not None and 0 <= r < len(seen[0]) and seen[0][r] >= 0.6 and seen[1][r] \
+                    and seen[1][r] != last_look:
+                last_look = seen[1][r]
+                items.append(f"looks like {last_look}")
+            said = [w.text for w in heard.player_words if r <= w.start < r + 1 and a <= w.start < b]
+            if said:
+                items.append("player: " + _quote(" ".join(said)))
+            story = [w.text for w in heard.game_words if r <= w.start < r + 1 and a <= w.start < b]
+            if story:
+                items.append("character: " + _quote(" ".join(story)))
+            if screen is not None:
+                for line in screen.near(max(r, a), min(r + 0.999, b)):
+                    text = line["text"]
+                    if text in shown or (line["zone"] != "subtitle" and len(text) <= 12):
+                        continue
+                    shown.add(text)
+                    items.append(("subtitle: " if line["zone"] == "subtitle" else "on screen: ") + _quote(text))
+            if peak is not None and int(peak) == r:
+                items.append("(the detectors' strongest second)")
+            if items:
+                frames = [str(i + 1) for i, x in enumerate(at or []) if int(x) == int(g)]
+                head = f"{int(g):>3}s" + (f" [frame {', '.join(frames)}]" if frames else "")
+                rows.append(f"{head}: " + " · ".join(items))
+            r += 1
+        offset += b - a
+    out, size = [], 0
+    for row in rows:
+        size += len(row) + 1
+        if size > limit:
+            out.append("… (more seconds left out)")
+            break
+        out.append(row)
+    return out
+
+
+def dossier(moment, start: float, end: float, heard, screen, game: str, pieces: list | None = None,
+            signals=None, at: list[float] | None = None) -> str:
     """Everything known about [start, end), as text the model can read (only its gameplay `pieces`)."""
     pieces = pieces or [(start, end)]
     length = sum(b - a for a, b in pieces)
@@ -219,58 +371,78 @@ def dossier(moment, start: float, end: float, heard, screen, game: str, pieces: 
              f"{_clock(end)} ({length:.0f} s). Second 0 below is {_clock(start)}."]
     if len(pieces) > 1:
         lines.append("A pause menu or map screen was cut out of it; the seconds below count gameplay only.")
-    player = [w for w in heard.player_words if inside(w.start, pieces)]
-    story = [w for w in heard.game_words if inside(w.start, pieces)]
-    if player:
-        lines.append("The player says: " + " ".join(w.text for w in player)[:600])
-    elif heard.mode == "none":
+    if heard.mode == "none":
         lines.append("The player is not talking in this recording.")
-    if story:
-        lines.append("Game characters say (audio): " + " ".join(w.text for w in story)[:600])
-    if screen is not None:
-        near = [l for l in screen.near(start, end) if inside(l["t"], pieces) or l["t"] == end]
-        subtitles = [l["text"] for l in near if l["zone"] == "subtitle"]
-        notes = [l["text"] for l in near if l["zone"] != "subtitle" and len(l["text"]) > 12]
-        if subtitles:
-            lines.append("Subtitles on screen: " + " | ".join(dict.fromkeys(subtitles))[:600])
-        if notes:
-            lines.append("Notifications on screen: " + " | ".join(dict.fromkeys(notes))[:400])
     if moment.explanation:
-        lines.append("Automatic detectors heard/saw: " + moment.explanation)
+        lines.append("Automatic detectors, in short: " + moment.explanation)
     if getattr(moment, "marked", None) is not None:
         lines.append('The player said "clipar agora" (clip now) right after this clip: they found what just '
                      "happened worth clipping. Judge those seconds and say where that action began.")
+    rows = timeline(moment, pieces, heard, screen, signals, at)
+    if rows:
+        lines.append("Timeline (second of the clip: what was detected; sound numbers are 0-1 confidence):")
+        lines += rows
     return "\n".join(lines)
 
 
 PROMPT = """{dossier}
 
-The {count} images are frames from this clip in order, at seconds: {times}.
+The {count} images are frames 1-{count} of this clip, in order. Frame number: second -- {frame_list}.
+Frames are packed closer together around second {peak}, where the detectors found the most.
 
-You are choosing clips for YouTube Shorts / TikTok from a {game} gameplay recording. Judge only what the frames and
-the text above show; do not invent events. Score 0-10 how good this clip is as a short on its own:
+You are choosing clips for YouTube Shorts / TikTok from a {game} gameplay recording. Use only what the frames
+and the timeline show; do not invent events. Answer in this order:
+- what_happens: in English, 2-4 short sentences, what happens in the frames, in order, citing frame numbers.
+- why: be critical. What works, AND what would make a viewer scroll away (slow start, nothing
+  visible happening, too long, confusing). Most candidates in a recording are ordinary.
+- score 0-10, strictly; most candidates in a recording are 3-6, and 8 or more is only for one of the few
+  moments of the whole session a viewer would share:
  0-2 nothing happens (driving around, walking, menus, talking with nothing happening)
  3-4 mildly interesting
  5-6 something happens (a chase, a fight, a stunt, a funny line) but it is ordinary
  7-8 exciting or funny: a viewer would watch to the end
  9-10 spectacular: a crash, a big escape, an explosion, a wild stunt, a great reaction
-Give the event type; a short catchy title in natural Brazilian Portuguese, the way a Brazilian creator would post it
-(max 60 characters, at most one emoji, no hashtags, no literal translations, nothing the frames do not show);
-a one-sentence description in Brazilian Portuguese; the second (0-{last}) where the action actually begins; the
-second (0-{last}) of the single most striking moment (it will open the short as a teaser); and a short reason in
-English. Good titles look like: "Fugi da polícia e capotei no final 😱", "Pulei da ponte e me arrependi",
-"Essa perseguição acabou do pior jeito", "O caminhão voou longe!", "Ninguém esperava esse final" -- write your
-own for what these frames show; never reuse an example."""
+- event: the event type.
+- action_starts_frame: the number of the first frame (1-{count}) where the action is already happening;
+  1 if it is happening from the start.
+- best_moment_frame: the number of the single most striking frame (1-{count}); it opens the short as a teaser.
+- title: short and catchy, in natural {lang_name}, the way {creator} would post it (max 60 characters, at
+  most one emoji, no hashtags, no literal translations, nothing the frames do not show). Good titles look
+  like: {examples} -- write your own for what these frames show; never reuse an example.
+- description: one sentence in {lang_name}."""
+
+# The language the titles and descriptions are written in (picked in tab 1). Portuguese is the original one:
+# its answers are cached without a language tag, so reviews made before this choice existed are kept.
+LANGUAGES = {
+    "pt": {"name": "Brazilian Portuguese", "creator": "a Brazilian creator",
+           "examples": ['Fugi da polícia e capotei no final 😱', 'Pulei da ponte e me arrependi',
+                        'Essa perseguição acabou do pior jeito', 'O caminhão voou longe!', 'Ninguém esperava esse final']},
+    "en": {"name": "English", "creator": "an American creator",
+           "examples": ['Outran the cops and flipped at the end 😱', 'Jumped off the bridge and instantly regretted it',
+                        'This chase ended the worst way possible', 'That truck went FLYING', 'Nobody saw that ending coming']},
+    "it": {"name": "Italian", "creator": "an Italian creator",
+           "examples": ['Seminato la polizia e mi sono ribaltato 😱', 'Mi sono buttato dal ponte e me ne sono pentito',
+                        'Questo inseguimento è finito nel modo peggiore', 'Il camion è volato via!',
+                        'Nessuno si aspettava questo finale']},
+}
+
+
+def language(cfg: dict) -> dict:
+    return LANGUAGES.get(cfg.get("language", "pt"), LANGUAGES["pt"])
 
 
 def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict, cache: Path, *, log, progress,
-           cancel: video_io.Canceller, skip: threading.Event | None = None, menus: list | None = None) -> dict:
+           cancel: video_io.Canceller, skip: threading.Event | None = None, menus: list | None = None,
+           signals=None) -> dict:
     """Review the strongest candidates in order; returns a summary. Moments get .ai and a new .score.
 
     `menus`: the [start, end) seconds the analysis took out as menus; never shown, never counted.
     cfg["game"] names the game; cfg["cache_tag"] keeps each game's answers apart."""
     menus = [tuple(span) for span in menus or []]
-    budget = int(min(cfg["max_reviews"], max(cfg["min_reviews"], round(duration / 60 / cfg["minutes_per_review"]))))
+    if cfg.get("review_all", True):
+        budget = len(moments)   # every candidate: the minimum AI score decides what is kept, not a quota
+    else:
+        budget = int(min(cfg["max_reviews"], max(cfg["min_reviews"], round(duration / 60 / cfg["minutes_per_review"]))))
     marked = [m for m in moments if getattr(m, "marked", None) is not None]
     others = sorted((m for m in moments if getattr(m, "marked", None) is None), key=lambda m: -m.score)
     queue_ = marked + others[:max(0, budget - len(marked))]   # what the player marked is always reviewed
@@ -285,7 +457,7 @@ def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict,
     try:
         if todo:
             exe, weights, mmproj = ensure(log, model)
-            log(f"   🤖 AI review of the best {len(queue_)} moments ({model['name']}, offline)…")
+            log(f"   🤖 AI review of {len(queue_)} moments ({model['name']}, offline)…")
             server = Server(exe, weights, mmproj, cfg)
             server.start(cancel)
         for index, moment in enumerate(queue_, start=1):
@@ -298,7 +470,7 @@ def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict,
             if key not in store:
                 tick = time.perf_counter()
                 try:
-                    store[key] = _judge(server, path, moment, heard, screen, cfg, cancel, menus)
+                    store[key] = _judge(server, path, moment, heard, screen, cfg, cancel, menus, signals)
                 except video_io.Cancelled:
                     raise
                 except Exception as error:  # noqa: BLE001 -- one bad answer does not stop the review
@@ -362,21 +534,53 @@ def gameplay_frames(path: Path, pieces: list, count: int, width: int, cancel) ->
     return pictures, times
 
 
-def _judge(server: Server, path: Path, moment, heard, screen, cfg: dict, cancel, menus: list | None = None) -> dict:
+def _judge(server: Server, path: Path, moment, heard, screen, cfg: dict, cancel, menus: list | None = None,
+           signals=None) -> dict:
     lead = float(cfg["look_before_s"])
     start, end = max(0.0, moment.start - lead), moment.end
     pieces = subtract(start, end, menus or []) or [(start, end)]
-    pictures, at = gameplay_frames(path, pieces, int(cfg["frames"]), int(cfg["frame_width"]), cancel)
+    length = sum(b - a for a, b in pieces)
+    peak = to_gameplay(moment.peak, pieces) if getattr(moment, "peak", None) is not None else None
+    plan = frame_plan(length, peak, int(cfg["frames"]), int(cfg.get("burst_frames", 0)),
+                      float(cfg.get("burst_step_s", 0.4)))
+    pictures, at = gameplay_frames_at(path, pieces, plan, int(cfg["frame_width"]), cancel)
     if not pictures:
         raise RuntimeError("no frames")
-    length = sum(b - a for a, b in pieces)
-    times = [round(t) for t in at]
-    text = PROMPT.format(dossier=dossier(moment, start, end, heard, screen, cfg["game"], pieces),
-                         count=len(pictures), times=", ".join(map(str, times)), game=cfg["game"], last=int(length))
-    content = [{"type": "text", "text": text}] + [
-        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(p).decode()}}
-        for p in pictures]
-    answer = server.ask(content, int(cfg["max_tokens"]))
+    lang = language(cfg)
+    text = PROMPT.format(dossier=dossier(moment, start, end, heard, screen, cfg["game"], pieces, signals, at),
+                         count=len(pictures), frame_list=", ".join(f"{i}: {x:.1f}" for i, x in enumerate(at, 1)),
+                         peak=f"{peak:.0f}" if peak is not None else "?", game=cfg["game"],
+                         lang_name=lang["name"], creator=lang["creator"],
+                         examples=", ".join(f'"{e}"' for e in lang["examples"]))
+    content = [{"type": "text", "text": text}]
+    for number, (picture, second_at) in enumerate(zip(pictures, at), start=1):
+        if cfg.get("label_frames"):   # "Frame N (s):" before each image (see the config note)
+            content.append({"type": "text", "text": f"Frame {number} ({second_at:.1f} s):"})
+        content.append({"type": "image_url",
+                        "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(picture).decode()}})
+    answer = server.ask(content, int(cfg["max_tokens"]), schema=schema_for(len(pictures)))
+    return finish(answer, at, start, pieces)
+
+
+def schema_for(count: int) -> dict:
+    """SCHEMA with the frame answers held to 1..count: unbounded, the model answered 37 of 16 (a second)."""
+    schema = json.loads(json.dumps(SCHEMA))
+    for key in ("action_starts_frame", "best_moment_frame"):
+        if key in schema["properties"]:
+            schema["properties"][key]["maximum"] = count
+    return schema
+
+
+def finish(answer: dict, at: list[float], start: float, pieces: list) -> dict:
+    """Frame numbers -> gameplay seconds, under the names _apply and the cache have always used."""
+    def second(key: str, fallback: int) -> float:
+        number = answer.get(key, fallback)
+        number = int(number) if isinstance(number, (int, float)) else fallback
+        return at[min(max(number, 1), len(at)) - 1]
+
+    answer["action_starts_at"] = second("action_starts_frame", 1)
+    answer["best_moment_at"] = second("best_moment_frame", (len(at) + 1) // 2)
+    answer["frames_at"] = [round(x, 1) for x in at]
     answer["window_start"] = start
     if len(pieces) > 1:
         answer["pieces"] = [list(p) for p in pieces]

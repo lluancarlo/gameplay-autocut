@@ -194,6 +194,53 @@ def test_edit_cut_unlocks_nudges_and_cancel_restores(pick):
     assert pick.ranges[0] == (100.0, 130.0) and not pick.edit_box.isEnabled() and pick.editing is None
 
 
+def test_holding_the_wheel_pans_anywhere_even_while_editing(app):
+    tl = _timeline(app)
+    tl.set_moments([(0, 20, 30, True)], current=0, editing=0)
+    tl.show_span(40, 60)                                                   # 20 s over 400 px
+    seeks, edges = [], []
+    tl.seek.connect(seeks.append)
+    tl.edges_dragged.connect(lambda *e: edges.append(e))
+    band = tl.BAND[0] + 10
+    middle = Qt.MouseButton.MiddleButton
+    _mouse(tl, QMouseEvent.Type.MouseButtonPress, 206, band, middle)       # on the clip band, not the ruler
+    _mouse(tl, QMouseEvent.Type.MouseMove, 306, band, middle)              # drag right: earlier
+    _mouse(tl, QMouseEvent.Type.MouseButtonRelease, 306, band, middle)
+    assert tl.view.low == pytest.approx(35.0) and tl.view.span == pytest.approx(20.0)
+    assert not seeks and not edges                                         # it only moved the view
+
+
+def test_the_timeline_menu_saves_or_cancels_the_cut_being_edited(app):
+    tl = _timeline(app)
+    texts = [a.text() for a in tl.menu_at(6 + 25 * 4, tl.BAND[0] + 10).actions() if a.text()]
+    assert not any("Save" in x for x in texts)                             # nothing being edited
+    tl.set_moments([(0, 20, 30, True)], current=0, editing=0)
+    saved, cancelled = [], []
+    tl.save_requested.connect(lambda: saved.append(1))
+    tl.cancel_requested.connect(lambda: cancelled.append(1))
+    actions = {a.text(): a for a in tl.menu_at(6 + 90 * 4, tl.BAND[0] + 10).actions() if a.text()}
+    assert list(actions)[:2] == ["✔  Save cut", "✖  Cancel edit"]          # anywhere on the timeline
+    actions["✔  Save cut"].trigger()
+    actions["✖  Cancel edit"].trigger()
+    assert saved == [1] and cancelled == [1]
+
+
+def test_save_and_cancel_say_whether_there_is_anything_to_save(pick):
+    pick.open_clip(0)
+    assert not pick.save_button.isEnabled() and pick.edit_state.text() == ""
+    pick._start_edit(0)
+    assert pick.save_button.isEnabled() and pick.cancel_edit_button.isEnabled()
+    assert "No changes" in pick.edit_state.text()
+    pick._nudge("end", -0.5)
+    assert "Not saved" in pick.edit_state.text()
+    pick.timeline.save_requested.emit()                                    # right-click → Save cut
+    assert pick.editing is None and pick.ranges[0] == (100.0, 129.5) and not pick.save_button.isEnabled()
+    pick._start_edit(0)
+    pick._nudge("start", 1.0)
+    pick.timeline.cancel_requested.emit()                                  # right-click → Cancel edit
+    assert pick.editing is None and pick.ranges[0] == (100.0, 129.5) and pick.edit_state.text() == ""
+
+
 def test_save_keeps_the_new_cut_and_an_unchanged_edit_closes_quietly(pick):
     pick.open_clip(0)
     pick._start_edit(0)
@@ -277,9 +324,10 @@ def test_the_table_checks_highlights_and_follows_the_cuts(tabs):
     assert clips._card(0).background().color().alpha() > 0                              # tab 2 shows it too
     session.set_range(0, 100.0, 140.0)
     assert select.table.item(select._row_of(0), select.LENGTH).text() == "35s"
-    select.min_score.setValue(70)                                  # both below 70 ...
+    session.analysis.min_ai = 6.0                                  # an analysis with a minimum AI score
+    select.min_score.setValue(9.0)                                 # the AI gave 8 ...
     assert not select.table.isRowHidden(select._row_of(0))         # ... but a checked clip stays
-    assert select.table.isRowHidden(select._row_of(1))
+    assert select.table.isRowHidden(select._row_of(1))             # not reviewed: hidden
     opened = []
     select.open_clip.connect(opened.append)
     select._open_row(select._row_of(1))
@@ -330,3 +378,130 @@ def test_following_never_undoes_a_pan(app):
 def test_clock_never_shows_sixty_seconds():
     assert clock(59.96, tenths=True) == "01:00.0" and clock(119.97, tenths=True) == "02:00.0"
     assert clock(59.96) == "00:59"
+
+
+# -- tab 4: the reel player ---------------------------------------------------------------------------
+
+
+def test_reel_clock_runs_over_the_pieces_back_to_back():
+    from src.reel_player import Reel
+
+    reel = Reel([(118.0, 119.5), (100.0, 110.0), (115.0, 130.0)], teaser=True)
+    assert reel.length == pytest.approx(26.5)
+    assert reel.to_file(0.5) == (0, 118.5)
+    assert reel.to_file(1.5) == (1, 100.0)                 # the clip starts right after the teaser
+    assert reel.to_file(12.0) == (2, pytest.approx(115.5))  # over the menu, 110-115
+    assert reel.to_file(99) == (2, 130.0)                  # clamped to the end
+    assert reel.to_reel(2, 115.5) == pytest.approx(12.0)
+    assert reel.joins() == [pytest.approx(1.5), pytest.approx(11.5)]
+    assert reel.gap(1) == (110.0, 115.0)
+
+
+def test_reel_pieces_match_what_the_render_cuts():
+    from src import pipeline
+
+    item = {"start": 100.0, "end": 130.0, "peak": 120.0, "best_at": None, "menus": [[110, 115]]}
+    assert pipeline.reel_pieces(item, False) == [(100.0, 110.0), (115.0, 130.0)]
+    assert pipeline.reel_pieces(item, True) == [(119.25, 120.75), (100.0, 110.0), (115.0, 130.0)]
+
+
+def test_focus_is_linear_between_keys():
+    from src.reel_player import focus_at
+
+    keys = [(0.0, 0.2), (2.0, 0.6)]
+    assert focus_at(keys, -1) == 0.2 and focus_at(keys, 1.0) == pytest.approx(0.4) and focus_at(keys, 9) == 0.6
+    assert focus_at([], 3) == 0.5
+
+
+def _frame_image():
+    from PySide6.QtGui import QColor, QImage
+
+    image = QImage(1920, 1080, QImage.Format.Format_RGB32)
+    image.fill(QColor(0, 0, 255))
+    for x in range(860, 1060):                            # a white stripe down the middle
+        for y in range(0, 1080, 1):
+            image.setPixelColor(x, y, QColor(255, 255, 255))
+    return image
+
+
+def test_bars_preview_draws_the_render_geometry(app):
+    from PySide6.QtCore import QRectF, QSize
+    from PySide6.QtGui import QImage, QPainter
+
+    from src import shorts
+    from src.reel_player import compose
+
+    settings = shorts.Settings(1080, 1920, 0.5, 0, 0.75, 8.0, 8, (0, 0, 0, 0))
+    out = QImage(108, 192, QImage.Format.Format_RGB32)
+    painter = QPainter(out)
+    compose(painter, QRectF(0, 0, 108, 192), _frame_image(), QSize(1920, 1080), settings, "bars")
+    painter.end()
+    middle = out.pixelColor(54, 96)                        # foreground: the stripe, full brightness
+    assert middle.red() > 240 and middle.blue() > 240
+    edge = out.pixelColor(5, 96)                           # foreground, beside the stripe: blue
+    assert edge.blue() > 240 and edge.red() < 30
+    bar = out.pixelColor(5, 10)                            # the blurred bar, darkened to 75 %
+    assert 150 < bar.blue() < 215 and bar.red() < 60
+
+
+def test_follow_preview_crops_where_the_action_is(app):
+    from PySide6.QtCore import QRectF, QSize
+    from PySide6.QtGui import QImage, QPainter
+
+    from src import shorts
+    from src.reel_player import compose
+
+    settings = shorts.Settings(1080, 1920, 0.5, 0, 0.75, 8.0, 8, (0, 0, 0, 0))
+    out = QImage(108, 192, QImage.Format.Format_RGB32)
+    painter = QPainter(out)
+    compose(painter, QRectF(0, 0, 108, 192), _frame_image(), QSize(1920, 1080), settings, "follow", focus=0.0)
+    painter.end()
+    assert out.pixelColor(54, 96).red() < 30               # window at the far left: no stripe
+
+
+@pytest.fixture()
+def reels(app, tmp_path, monkeypatch):
+    from src import steps
+    from src.evaluation import picks
+
+    monkeypatch.setattr(steps.Prefs, "save", lambda self: None)
+    monkeypatch.setattr(picks, "default_folder", lambda: tmp_path / "eval")   # never the real eval set
+    prefs = steps.Prefs()
+    prefs.set("framing/mode", "bars")
+    prefs.set("shorts/teaser", False)
+    tab = steps.ShortsStep(prefs)
+    analysis = _analysis(tmp_path)
+    clips = [(100.0, 130.0, 120.0, "loud", {"title": "Big jump"}), (200.0, 220.0, 210.0, "loud", {})]
+    tab.prepare(analysis, clips)
+    yield tab, analysis, clips, tmp_path
+    tab.stop_for_close()
+
+
+def test_picking_a_reel_loads_its_pieces_into_the_player(reels):
+    tab, _analysis_, _clips, _tmp = reels
+    assert tab.clip_list.count() == 2 and tab.clip_list.currentRow() == 0
+    assert tab.player.reel.pieces == [(100.0, 110.0), (115.0, 130.0)] and not tab.player.file_mode
+    assert not tab.file_button.isEnabled() and tab.one_button.isEnabled()
+    tab.teaser_box.setChecked(True)
+    assert tab.player.reel.teaser and tab.player.reel.pieces[0] == (119.25, 120.75)
+    tab.clip_list.setCurrentRow(1)
+    assert tab.player.reel.pieces[-1] == (200.0, 220.0)
+
+
+def test_a_rendered_reel_plays_as_the_file_and_survives_coming_back(reels):
+    tab, analysis, clips, tmp = reels
+    made = tmp / "reel.mp4"
+    made.write_bytes(b"")
+    tab._rendering = [0]
+    tab._rendered([made])
+    assert tab.clip_list.item(0).text().startswith("✅")
+    assert tab.file_button.isChecked() and tab.player.file_mode and tab.player.source() == made
+    assert (tmp / "missing_titles.txt").read_text(encoding="utf-8").startswith("reel.mp4\n  Title: Big jump")
+    labels = list((tmp / "eval" / "labels").glob("*.json"))
+    assert len(labels) == 1 and '"rating": 3' in labels[0].read_text(encoding="utf-8")   # the reel is a label now
+    tab.prepare(analysis, clips)                      # back from another tab, same cuts: still rendered
+    assert tab.clip_list.item(0).text().startswith("✅") and tab.file_button.isEnabled()
+    moved = [(101.0, 130.0, *clips[0][2:]), clips[1]]
+    tab.prepare(analysis, moved)                       # the cut changed in tab 2: the file is stale
+    assert not tab.clip_list.item(0).text().startswith("✅") and not tab.file_button.isEnabled()
+    assert not tab.player.file_mode

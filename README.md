@@ -20,10 +20,12 @@ It runs on Windows, entirely on your own PC, and is tuned for **GTA 6** for now.
 
 The window has four tabs:
 
-1. **Analyze**: choose or drop a recording, pick the game, **Find clips**. Gameplay
-   AutoCut listens to the audio, looks at the picture 10 times a second and reads
-   text on screen; a local AI then watches the best candidates and scores each one
-   0–10, with a title and a description.
+1. **Analyze**: choose or drop a recording (it plays right there), pick the game,
+   the language of the titles (Auto-Detect, English, Italian, Portuguese) and the
+   minimum AI score (5–10), then **Find clips**. Gameplay AutoCut listens to the
+   audio, looks at the picture 10 times a second and reads text on screen; a local
+   AI then watches every candidate and scores it 0–10, with a title and a
+   description. Everything scored at least the minimum is kept.
 2. **Clips**: watch each clip. A timeline of the whole recording runs across the
    window: clips in yellow, menus in dark grey, the score and the waveform below.
    Selecting a clip zooms to it; Ctrl + wheel zooms anywhere in the tab. Play, 2×
@@ -33,9 +35,13 @@ The window has four tabs:
 3. **Select**: every clip in a sortable table (score, AI score, title, description,
    the AI's reason, what was detected, length…) with a preview player. Check the
    ones that become reels; they turn yellow everywhere.
-4. **Make reels**: choose the framing (blurred bars, or follow the action),
-   captions (your voice + the game's dialogue), an optional teaser that opens
-   with the best second and jump cuts over dead seconds, then generate. The
+4. **Make reels**: watch each reel as it will come out — a live 9:16 player with
+   the framing (blurred bars, or follow the action), the teaser and the menu jumps,
+   with play/pause, ±1 s, frame steps and a scrub bar. Pick captions (your voice +
+   the game's dialogue) and an optional teaser that opens with the best second,
+   then generate them all or just the one you are watching. A rendered reel plays
+   in the same player ("Rendered reel"). The reel is exactly the cut you set in
+   step 2, with only menus (pause, map) taken out. The
    sound is levelled for the platforms, and the game ducks under your mic. A `_titles.txt` file is written next to
    them, ready to paste when you post.
 

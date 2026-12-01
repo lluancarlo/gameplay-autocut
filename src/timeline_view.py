@@ -134,6 +134,8 @@ class TimelineView(QWidget):
     picked = Signal(int)                 # this moment was clicked
     edit_requested = Signal(int)         # "Edit cut" on this moment
     edges_dragged = Signal(float, float)  # proposed (start, end) of the moment being edited
+    save_requested = Signal()            # "Save cut" from the right-click menu
+    cancel_requested = Signal()          # "Cancel edit" from the right-click menu
     zoomed = Signal()
 
     RULER, BAND, AUDIO = (0, 18), (20, 46), (70, 44)
@@ -353,6 +355,11 @@ class TimelineView(QWidget):
         if event.button() == Qt.MouseButton.RightButton:
             self._context_menu(event)
             return
+        if event.button() == Qt.MouseButton.MiddleButton:   # hold the wheel and drag: pan, anywhere, any time
+            self._drag = ("pan", x, self.view.low)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return
         if y < self.RULER[1] + 1:
@@ -416,9 +423,21 @@ class TimelineView(QWidget):
         event.accept()
 
     def _context_menu(self, event) -> None:
-        hit = self._moment_at(event.position().x(), event.position().y())
+        self.menu_at(event.position().x(), event.position().y()).exec(event.globalPosition().toPoint())
+
+    def menu_at(self, x: float, y: float) -> QMenu:
+        """The right-click menu at (x, y): Save / Cancel while a cut is edited, Edit cut on a clip, Whole video."""
+        hit = self._moment_at(x, y)
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
+        if self.editing is not None:
+            save = menu.addAction("✔  Save cut")
+            save.setToolTip("Keep the cut as it is now")
+            save.triggered.connect(self.save_requested.emit)
+            cancel = menu.addAction("✖  Cancel edit")
+            cancel.setToolTip("Back to the cut as it was before editing")
+            cancel.triggered.connect(self.cancel_requested.emit)
+            menu.addSeparator()
         if hit is not None:
             edit = menu.addAction("Edit cut")
             edit.triggered.connect(lambda: self.edit_requested.emit(hit))
@@ -429,4 +448,4 @@ class TimelineView(QWidget):
         whole = menu.addAction("Whole video")
         whole.triggered.connect(self.fit)
         whole.setEnabled(not self.view.whole)
-        menu.exec(event.globalPosition().toPoint())
+        return menu

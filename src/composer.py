@@ -1,4 +1,4 @@
-"""Render one short: optional teaser, the clip (minus its dead seconds), captions, framing, clean audio.
+"""Render one short: optional teaser, the clip (minus any menus inside it), captions, framing, clean audio.
 
     [teaser: 1.5 s of the best moment] + [piece] + [piece] ...  ->  1080x1920, captions burned in
 
@@ -22,8 +22,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import numpy as np
-
 from . import captions, config, shorts, video_io
 
 TEASER_S = 1.5
@@ -37,7 +35,7 @@ class Short:
     teaser_at: float | None = None                       # centre of the teaser, seconds in the recording
     captions: Path | None = None                          # .ass file, timed on the short's own timeline
     focus: list[tuple[float, float]] = field(default_factory=list)   # follow mode: (seconds from start, x 0..1)
-    segments: list[tuple[float, float]] = field(default_factory=list)  # what is kept of [start, end]; empty = all
+    segments: list[tuple[float, float]] = field(default_factory=list)  # what is kept of [start, end] (menus cut out); empty = all
     voice_track: int | None = None                        # the player's microphone track, when separate
 
     @property
@@ -55,64 +53,6 @@ class Short:
 
 def audio_settings() -> dict:
     return config.load("shorts").get("audio", {})
-
-
-def trim_settings() -> dict:
-    return config.load("shorts").get("trim", {})
-
-
-def keep_segments(start: float, end: float, curve: list[float], talking: list[tuple[float, float]],
-                  protect: list[float], cfg: dict) -> list[tuple[float, float]]:
-    """The parts of [start, end] worth keeping: runs of dead seconds inside the clip are cut out.
-
-    A second is dead when the moment curve sits below `level` of the clip's own
-    peak and nobody is talking (the player, or game dialogue on screen). Only
-    runs of at least `min_s` count; `keep_s` of each side stays, so the cut is a
-    jump, not a jolt. The opening and closing seconds, and the seconds around
-    `protect` (the peak, the teaser), are never cut, and the clip never drops
-    below `min_length_s`: the longest runs go first.
-    """
-    first, last = int(np.ceil(start)), int(np.floor(end))
-    if last - first < 4 or not curve:
-        return [(start, end)]
-    values = np.array([curve[s] if 0 <= s < len(curve) else 0.0 for s in range(first, last)])
-    if values.max() <= 0:
-        return [(start, end)]
-    dead = values < cfg["level"] * values.max()
-    guard = cfg["edge_s"]
-    for s in range(first, last):
-        i = s - first
-        if s < start + guard or s + 1 > end - guard:
-            dead[i] = False
-        elif any(a - 0.5 < s + 1 and s < b + 0.5 for a, b in talking):
-            dead[i] = False
-        elif any(abs(s + 0.5 - p) <= cfg["protect_s"] for p in protect):
-            dead[i] = False
-    runs, i = [], 0
-    while i < len(dead):
-        if dead[i]:
-            j = i
-            while j < len(dead) and dead[j]:
-                j += 1
-            if j - i >= cfg["min_s"]:
-                runs.append((first + i + cfg["keep_s"], first + j - cfg["keep_s"]))
-            i = j
-        else:
-            i += 1
-    budget = (end - start) - cfg["min_length_s"]
-    cuts = []
-    for a, b in sorted(runs, key=lambda r: r[0] - r[1]):   # longest first
-        if b - a <= budget:
-            cuts.append((a, b))
-            budget -= b - a
-    if not cuts:
-        return [(start, end)]
-    kept, at = [], start
-    for a, b in sorted(cuts):
-        kept.append((round(at, 2), round(a, 2)))
-        at = b
-    kept.append((round(at, 2), round(end, 2)))
-    return kept
 
 
 def _lerp_expr(keys: list[tuple[float, float]]) -> str:

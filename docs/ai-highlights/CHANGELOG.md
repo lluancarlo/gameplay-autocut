@@ -5,6 +5,62 @@ no application code, dependency or model has changed.
 
 ---
 
+## Revision 12 — 2026-11-29 — tabs, timeline, title language, minimum AI score
+
+- **Window**: four tabs (Analyze, Clips, Select, Make reels) sharing one Session. Clips: zoomable timeline of the
+  whole recording (moments yellow, the one being edited green, menus dark grey, score line, waveform), 2× back and
+  forward, frame steps, Ctrl + wheel zoom anywhere, "Edit cut" (±0.5 s, at the playhead, drag the edges). Select:
+  sortable table with preview; checked clips highlighted yellow everywhere. Short labels, details in tooltips.
+- **Analyze** sets everything before the run: game, **language** of the AI's titles and descriptions (Auto-Detect =
+  the language the player speaks; also limits the reaction words to that language) and **minimum AI score** (5–10,
+  steps of 0.5). The recording plays in the tab once chosen.
+- **No more top-N**: the AI reviews every candidate (`judge.review_all`) and motion is measured on every moment
+  (`visual.motion.top` 0); only moments the AI scores at least the minimum are kept, unreviewed ones are dropped,
+  "clipar agora" ones always stay. gta6-sample-01, English, minimum 6: 7 candidates reviewed in 29 s, 4 kept.
+  Candidates still come from the detectors' peaks (at least `peaks.min_gap` 20 s apart, above `peaks.floor`).
+
+- **Cut dead seconds removed** (asked by the user): the cut set in step 2 is final, so a short keeps all of it
+  and only menus are taken out. It had removed 15 s of a hand-trimmed clip (12:37–12:52, a quiet walk around a
+  wreck) and read as the audio cutting out. `keep_segments`, `trim` in shorts.json and the checkbox are gone.
+
+- **Step 4 player** (`src/reel_player.py`): the still preview frame is replaced by a live 9:16 player. The
+  recording plays through a QVideoSink and each frame is drawn with `shorts.plan`'s geometry (bars, zoom,
+  offset, darkened fill; the blur is approximated by shrinking) or the follow crop (focus track worked out in
+  the background, once per cut). It plays `pipeline.reel_pieces` — the teaser, then the clip with its menus
+  jumped over — the same pieces the render cuts. Reel bar: teaser yellow, a mark at every jump (tooltip: what
+  is left out), click/drag to seek. Keys: Space/K, ←/→ ±1 s, ,/. frames, Home. Captions are not drawn yet.
+- **Rendered reels in the app**: "Rendered reel" plays the MP4 itself (looping); "Render this reel" renders
+  just the one picked. A rendered reel stays ✅ while its cut is unchanged; `_titles.txt` lists every reel
+  rendered in the session.
+
+- **AI review prompt v5** (`src/moments/judge.py`), from the 33 v3 answers on the 2-hour stream: (1) the answer
+  is written `what_happens` -> a critical `why` (what would make a viewer scroll away) -> `score` on a strict
+  scale -> ... (v3 wrote the score first: "a sudden, violent ambush"
+  got 3/10); (2) one second-by-second timeline replaces the separate lists: sounds with their confidence,
+  what the picture looks like, the player's and the characters' words, subtitles and notifications, the
+  detectors' strongest second and which frames were taken there; (3) 8 of the 16 frames are packed 0.4 s
+  apart around the detectors' peak, the rest spread from second 0 (`burst_frames`, `burst_step_s`; v3 had one
+  frame every 2-3 s, so a 1 s flip could fall between two); (4) the start of the action and the best moment
+  are answered as frame numbers (v3's `action_starts_at` was 0 in 29 of 33 answers, so it never moved a clip).
+  Frames are taken on a 0.1 s grid in one ffmpeg call per piece (`frames_at`).
+- **Measured** on the 2-hour stream against the user's 3 reels (draft, one recording; one swapped rank moves
+  p@5 by 0.2, so only big differences count). v3: p@5 0.60, nDCG@5 0.885, reels ranked 1/3/5. v4 (the four
+  changes, an ordinary why): 0.40 / 0.498, 20 of 33 clips scored 7+ -- the richer input made everything look
+  eventful. Same with the score written first (0.40 / 0.437, 22 of 33): the order was not the cause. v5 (critical
+  why, strict scale): 0.60 / 0.853, reels 1/4/5, 4 of 33 at 7+, and its reasons catch detector mistakes. v5 +
+  'Frame N' labels (`label_frames`): the truck's teaser lands on the flip (v5: plain driving), 12 answers move the
+  start, but 0.40 / 0.384 -- off until more reels are labelled. No version placed cuts closer to the user's.
+  The frame grab first passed -t as an output limit: with select dropping frames it was never reached and every
+  clip decoded to the end of the file (15 min, CPU-bound); -t now limits the input. A review run is ~2 min.
+- **Your reels are labels** (`src/evaluation/picks.py`): every render in step 4 writes its clips, as cut, as
+  rating-3 moments of that recording in the evaluation set (split tune, status draft, whole recording
+  reviewed). A re-render replaces its own label; hand-written labels are never touched.
+
+- **Tab 2 editing**: hold the mouse wheel and drag to pan the timeline, anywhere and while a cut is edited
+  (before, only the time ruler panned, and a left-drag on the clip band seeks or moves an edge). Save and
+  Cancel sit at the far right of the edit row, green and red, with "● Not saved" / "No changes yet" beside
+  them; right-clicking the timeline while editing offers Save cut / Cancel edit too.
+
 ## Revision 11 — 2026-11-29 — menus cut out (GTA 6), game picker
 
 Asked by the user: a quick pause or map check in the middle of the action must not stop the software from seeing

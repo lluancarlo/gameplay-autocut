@@ -27,6 +27,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--voice-track", type=int, help="Audio track with your microphone, if separate.")
     parser.add_argument("--game", choices=[g.id for g in games.all_games()], default=games.default_id(),
                         help="Which game it is (default: %(default)s). Menus are cut for games that support it.")
+    parser.add_argument("--language", default="auto", choices=("auto", "en", "it", "pt"),
+                        help="Language of the AI's titles and descriptions (default: auto, the one you speak).")
+    parser.add_argument("--min-ai", type=float, help="Review every candidate and keep those the AI scores at least "
+                                                    "this, 0-10 (default: keep everything).")
     parser.add_argument("--fresh", action="store_true", help="Ignore the cached analysis.")
     return parser
 
@@ -42,6 +46,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"No such file: {source}")
 
     analysis = find_moments(source, track=args.track, voice_track=args.voice_track, game=args.game,
+                            language=args.language, min_ai=args.min_ai,
                             fresh=args.fresh, log=print)
     shown = [m for m in analysis.moments if m.score >= args.min_score]
     print("\n  #  score  start     end       length  label                 why")
