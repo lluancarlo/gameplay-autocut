@@ -61,6 +61,50 @@ no application code, dependency or model has changed.
   Cancel sit at the far right of the edit row, green and red, with "● Not saved" / "No changes yet" beside
   them; right-clicking the timeline while editing offers Save cut / Cancel edit too.
 
+- **Prompt v6: loudness and motion in the AI's timeline.** The optical flow measured on every moment (10/s) is
+  kept per second (`Moment.motion_track`, raw px/frame) and the level in dB per second goes to the review. Both
+  are flagged only where they stand out from the clip itself (`loud +N dB` at 4 dB over the clip's median,
+  `motion xN` at 2x its median scene motion, `camera xN` at 3x): on a fixed scale ordinary driving read as
+  maximum motion every second. On the truck clip the flip second reads `motion x3.6 · camera x7`, the barrier
+  hit 5 s earlier `motion x2.7 · camera x6`; this game's mix is flat, the crash only +5 dB.
+
+- **Perception audit** of the 33 v6 answers on the 2-hour stream (each `what_happens` checked against 24 frames
+  of the window it saw, and its timeline): 28 right in essentials, 3 with a wrong detail (a barrier called a bridge
+  support, a car hit called a tree), 2 wrong about the key event: one invented a van flipping, one repeated the
+  image detector's "building collapsing" for a meditation's magic effect. A gunfight and an off-screen explosion
+  that the frames do not show were right (subtitles, notifications, +22 dB). Perception is not what limits the
+  ranking on this recording; misleading detector labels are a source of the errors there are. v6 ranks the
+  user's reels 2/3/4 (p@5 0.60) and its teaser for the truck lands on the flip.
+- **Fixed: answers 10 s early when a clip's lead-in was all menu.** The window's one gameplay piece then starts
+  after the window, but only two or more pieces were remembered, so the AI's seconds (teaser, start of the
+  action) counted from the window start; the dossier also named the wrong second 0. Cached answers are healed
+  when applied (`_heal`). Two of 33 clips on the stream were affected.
+- **Fixed: a reopened recording ranked differently.** The two-by-two comparisons ran only when the model was
+  started for new reviews, so with every answer cached they were skipped although cached too. They always run
+  now; the model starts only for a comparison that is not cached.
+
+- **Prompt v8: "a building collapsing" hidden from the AI; answers no longer drift.** Asked: show only confident
+  "looks like" labels. Measured instead of guessed: confidence does not separate right from wrong. "A building
+  collapsing" was wrong 11 of 11 times at up to 1.00 (menus, blur, flashes, camera swirls) while the right labels
+  (car flipping, gunfight, helicopter, water) sat at 0.61-0.85, so a cut at 0.8 keeps 7 wrong and drops most right
+  ones. `judge.hide_concepts` keeps such concepts out of the AI's timeline and the detectors' one-liner (they
+  still find moments). v6 already doubted the label 5 times of 6; hidden, the one it swallowed ("meditated then
+  building collapsed") is gone. The A/B also showed that scores changed on clips whose input had not: llama.cpp's
+  prompt cache carried the previous request's state into the next, so one clip's new prompt moved the scores of
+  those reviewed after it. `cache_prompt` is off now: hiding vs showing changed 0 of the 22 clips without the label,
+  and a repeated run gives identical answers. User's reels with v8: 2/3/8 (p@5 0.40, nDCG@5 0.531) -- the third
+  reel scores 7 but loses four two-by-two comparisons in a row (4 small frames and the titles each) and sinks.
+  The same answers without the comparison pass: 3/1/4, p@5 0.60, nDCG@5 0.906 (best yet; v3 0.885). Not changed:
+  `rerank_top` stays 8 until decided.
+
+- **Fixed: every reel started mute in VLC** (sound for half a second, mute again, back at ~2 s). `loudnorm` (3 s
+  look-ahead) handed on its first ~2.5 s with squeezed timestamps: 117 AAC packets of 1024 samples stamped 1
+  sample apart. ffmpeg decodes them in order, so the audio measured continuous; VLC follows the timestamps and
+  dropped them as late. All 6 reels of the 2-hour stream had exactly 117. The audio is restamped from the sample
+  count after loudnorm (`asetpts=N/SR/TB`); a test renders a reel and checks the packets follow 1024 apart (it
+  fails without the fix). This was also part of the "muted parts" first reported: the check then decoded the
+  audio with ffmpeg and missed it.
+
 ## Revision 11 — 2026-11-29 — menus cut out (GTA 6), game picker
 
 Asked by the user: a quick pause or map check in the middle of the action must not stop the software from seeing

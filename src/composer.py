@@ -148,8 +148,11 @@ def render(source: Path, dest: Path, short: Short, settings: shorts.Settings, in
         graph.append(f"[vc]{captions.filter_arg(short.captions)}[vs]")
         video_out = "vs"
     if audio_tracks and acfg.get("loudness_lufs") is not None:
+        # asetpts: loudnorm (3 s look-ahead) hands its first ~2.5 s on with squeezed timestamps -- 117 AAC
+        # packets stamped 1 sample apart. ffmpeg plays through them, VLC drops them as late: the reel starts
+        # mute, plays half a second, goes mute again until ~2 s. Restamped from the sample count, it is continuous.
         graph.append(f"[ac]loudnorm=I={acfg['loudness_lufs']}:TP={acfg['true_peak_db']}:LRA=11,"
-                     f"aresample=48000[an]")
+                     f"aresample=48000,asetpts=N/SR/TB[an]")
         audio_out = "an"
 
     args += ["-filter_complex", ";".join(graph), "-map", f"[{video_out}]"]

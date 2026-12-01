@@ -1,10 +1,11 @@
 """Menus cut out of the moments, the AI review and the shorts (timeline.py and everything that uses it)."""
 
+import json
 from types import SimpleNamespace
 
 import numpy as np
 
-from src import games, pipeline
+from src import games, pipeline, video_io
 from src.moments import engine, judge, labels, ocr, voice
 from src.moments.speech import Word
 from src.moments.timeline import Timeline
@@ -138,3 +139,52 @@ def test_the_ai_writes_in_the_chosen_language_and_reviews_every_candidate():
     text = judge.PROMPT.format(dossier="d", count=1, frame_list="1: 0.0", peak="0", game="GTA 6",
                                lang_name="Italian", creator="an Italian creator", examples='"x"')
     assert "natural Italian" in text and "one sentence in Italian" in text and "Brazilian" not in text
+
+
+def test_a_lead_in_that_is_all_menu_does_not_shift_the_answers():
+    # The window opens 10 s early at 1272, but 1182-1282 is a map: the AI sees gameplay from 1282 only.
+    pieces = [(1282.0, 1302.7)]
+    answer = judge.finish({"action_starts_frame": 2, "best_moment_frame": 3}, [0.0, 4.0, 14.0], 1272.0, pieces)
+    assert answer["pieces"] == [[1282.0, 1302.7]]
+    moment = engine.Moment(1282.0, 1302.7, 1296.0, 50, [])
+    moment.detector_score = 50
+    judge._apply(moment, dict(answer, score=6, event="crash", title="t", description="d", why="w"),
+                 {"weight": 0.6, "pre_roll_s": 1.5, "look_before_s": 10})
+    assert moment.ai["best_at"] == 1296.0                     # 14 s into the gameplay, not 1272 + 14 = 1286
+    plain = judge.finish({"best_moment_frame": 1}, [0.0], 90.0, [(90.0, 130.0)])
+    assert "pieces" not in plain                              # nothing cut: nothing to remember
+
+
+def test_answers_cached_before_the_fix_are_healed():
+    old = {"window_start": 1272.0, "best_moment_at": 14.0}
+    judge._heal(old, SimpleNamespace(end=1302.7), [(1182, 1282)])
+    assert old["pieces"] == [[1282, 1302.7]]
+    untouched = {"window_start": 90.0}
+    judge._heal(untouched, SimpleNamespace(end=130.0), [(400, 410)])
+    assert "pieces" not in untouched
+
+
+def test_the_dossier_counts_from_where_the_gameplay_starts():
+    heard = voice.Voice("none")
+    text = judge.dossier(SimpleNamespace(explanation=""), 1272, 1302.7, heard, None, "GTA 6", [(1282.0, 1302.7)])
+    assert "Second 0 below is 21:22" in text and "cut out" in text
+
+
+def test_a_cached_review_ranks_like_the_first_run_without_starting_the_model(tmp_path, monkeypatch):
+    def no_model(*_args, **_kwargs):
+        raise AssertionError("everything is cached: the model must not start")
+
+    monkeypatch.setattr(judge, "ensure", no_model)
+    cfg = {"review_all": True, "model": "4b", "look_before_s": 10, "rerank_top": 8, "weight": 1.0,
+           "pre_roll_s": 1.5, "game": "GTA 6", "language": "en"}
+    a, b = engine.Moment(100.0, 130.0, 120.0, 50, []), engine.Moment(200.0, 230.0, 220.0, 50, [])
+    for m in (a, b):
+        m.detector_score = 50
+    answer = {"score": 8, "event": "crash", "title": "t", "description": "d", "why": "w", "best_moment_at": 20.0,
+              "action_starts_at": 0.0}
+    store = {"100.0-130.0": dict(answer, window_start=90.0), "200.0-230.0": dict(answer, score=7, window_start=190.0),
+             "pair:100.0-130.0|200.0-230.0": {"better": "B", "why": "the second is better"}}
+    (tmp_path / f"judge-{judge.model_id(judge.model_for(cfg))}.json").write_text(json.dumps(store), encoding="utf-8")
+    summary = judge.review(tmp_path / "v.mp4", 300, [a, b], None, None, cfg, tmp_path, log=lambda *_: None,
+                           progress=lambda *_: None, cancel=video_io.Canceller())
+    assert summary["reranked"] == 1 and b.score == 80 and a.score == 70    # the cached comparison applied

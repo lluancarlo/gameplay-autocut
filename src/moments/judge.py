@@ -30,6 +30,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import numpy as np
+
 from .. import video_io
 from . import models
 from .timeline import inside, subtract
@@ -66,7 +68,9 @@ MODELS = {
     },
 }
 MODEL = MODELS["4b"]
-PROMPT_VERSION = "v5"   # part of the cache key: a new prompt is a new review (v4: the uncritical first try)
+PROMPT_VERSION = "v8"   # part of the cache key: a new prompt is a new review (v4: the uncritical first try;
+                        # v5: no loudness or motion in the timeline; v6: showed "a building collapsing";
+                        # v7: answers drifted with the previous request, llama.cpp prompt cache)
 
 
 def model_for(cfg: dict) -> dict:
@@ -162,7 +166,11 @@ class Server:
 
     def ask(self, content: list[dict], max_tokens: int, timeout: float = 180, schema: dict | None = None,
             raw: bool = False) -> dict:
+        # cache_prompt off: with it, llama.cpp reuses the previous request's state and the numbers drift with
+        # it, so one clip's new prompt changed the scores of clips reviewed after it. Off, each answer depends
+        # on its own clip only (the prompts share almost no prefix, so it costs next to nothing).
         body = {"messages": [{"role": "user", "content": content}], "temperature": 0, "max_tokens": max_tokens,
+                "cache_prompt": False,
                 "response_format": {"type": "json_schema",
                                     "json_schema": {"name": "review", "schema": schema or SCHEMA}}}
         request = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions",
@@ -303,6 +311,15 @@ def _sound_name(name: str) -> str:
     return name.split(",")[0].replace("(", "").replace(")", "").strip().lower()
 
 
+LOUD_DB = 4.0      # this many dB over the clip's median level: "loud +N dB"
+MOVING_X = 2.0     # this many times the clip's median scene motion: "motion xN"
+CAMERA_X = 3.0     # the camera is jerky anyway: a higher bar for "camera xN"
+
+
+def _usual(values: list[float]) -> float:
+    return float(np.median(values)) if values else 0.0
+
+
 def timeline(moment, pieces: list, heard, screen, signals=None, at: list[float] | None = None,
              limit: int = 4000) -> list[str]:
     """Second by second (gameplay seconds of the clip), only where something is known: the sounds, what the
@@ -311,6 +328,13 @@ def timeline(moment, pieces: list, heard, screen, signals=None, at: list[float] 
     sounds = getattr(signals, "sounds", None) or {}
     seen = getattr(signals, "seen", None)
     present = getattr(signals, "present", 0.3)
+    db = getattr(signals, "loudness_db", None)
+    moving = {int(s): (scene, camera) for s, scene, camera in getattr(moment, "motion_track", None) or []}
+    # Spikes count against the clip's own usual level: driving alone is "a lot of motion" on any fixed scale.
+    window = [r for a, b in pieces for r in range(int(a), int(-(-b // 1)))]
+    usual_db = _usual([float(db[r]) for r in window if db is not None and 0 <= r < len(db)])
+    usual_scene = _usual([v[0] for v in moving.values()])
+    usual_camera = _usual([v[1] for v in moving.values()])
     peak = getattr(moment, "peak", None)
     shown: set[str] = set()
     last_look = ""
@@ -327,6 +351,16 @@ def timeline(moment, pieces: list, heard, screen, signals=None, at: list[float] 
             if heard_here:
                 best = sorted(heard_here, reverse=True)[:3]
                 items.append("sound: " + ", ".join(f"{name} {p:.1f}" for p, name in best))
+            if db is not None and 0 <= r < len(db) and db[r] - usual_db >= LOUD_DB:
+                items.append(f"loud +{db[r] - usual_db:.0f} dB")
+            if r in moving:
+                scene, camera = moving[r]
+                spikes = []
+                if usual_scene > 0 and scene / usual_scene >= MOVING_X:
+                    spikes.append(f"motion x{scene / usual_scene:.1f}")
+                if usual_camera > 0 and camera / usual_camera >= CAMERA_X:
+                    spikes.append(f"camera x{camera / usual_camera:.0f}")
+                items += spikes
             if seen is not None and 0 <= r < len(seen[0]) and seen[0][r] >= 0.6 and seen[1][r] \
                     and seen[1][r] != last_look:
                 last_look = seen[1][r]
@@ -362,25 +396,37 @@ def timeline(moment, pieces: list, heard, screen, signals=None, at: list[float] 
     return out
 
 
+def _without(explanation: str, hidden: list[str]) -> str:
+    """The detectors' one-liner minus the picture labels that are never right (judge.hide_concepts)."""
+    if not hidden or " — " not in explanation:
+        return explanation
+    head, parts = explanation.split(" — ", 1)
+    kept = [p for p in parts.split(", ") if p not in {f"looks like {h}" for h in hidden}]
+    return head + (" — " + ", ".join(kept) if kept else "")
+
+
 def dossier(moment, start: float, end: float, heard, screen, game: str, pieces: list | None = None,
             signals=None, at: list[float] | None = None) -> str:
     """Everything known about [start, end), as text the model can read (only its gameplay `pieces`)."""
     pieces = pieces or [(start, end)]
     length = sum(b - a for a, b in pieces)
-    lines = [f"Game: {game}. This is a candidate clip from a gameplay recording, from {_clock(start)} to "
-             f"{_clock(end)} ({length:.0f} s). Second 0 below is {_clock(start)}."]
-    if len(pieces) > 1:
+    lines = [f"Game: {game}. This is a candidate clip from a gameplay recording, from {_clock(pieces[0][0])} to "
+             f"{_clock(end)} ({length:.0f} s). Second 0 below is {_clock(pieces[0][0])}."]
+    if pieces != [(start, end)]:
         lines.append("A pause menu or map screen was cut out of it; the seconds below count gameplay only.")
     if heard.mode == "none":
         lines.append("The player is not talking in this recording.")
-    if moment.explanation:
-        lines.append("Automatic detectors, in short: " + moment.explanation)
+    explanation = _without(moment.explanation, getattr(signals, "hidden", None) or [])
+    if explanation:
+        lines.append("Automatic detectors, in short: " + explanation)
     if getattr(moment, "marked", None) is not None:
         lines.append('The player said "clipar agora" (clip now) right after this clip: they found what just '
                      "happened worth clipping. Judge those seconds and say where that action began.")
     rows = timeline(moment, pieces, heard, screen, signals, at)
     if rows:
-        lines.append("Timeline (second of the clip: what was detected; sound numbers are 0-1 confidence):")
+        lines.append("Timeline (second of the clip: what was detected). sound: the detector's confidence, 0-1; "
+                     "loud +N dB: louder than the rest of this clip; motion xN: N times more movement in the "
+                     "picture (cars, debris, people) than usual in this clip; camera xN: the camera itself jerking.")
         lines += rows
     return "\n".join(lines)
 
@@ -452,14 +498,21 @@ def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict,
     lead = float(cfg["look_before_s"])
     todo = [m for m in queue_ if _key(m, menus, lead) not in store]
     summary = {"model": model["name"], "planned": len(queue_), "reviewed": 0, "skipped": False, "seconds": 0.0}
-    server = None
+    servers: list[Server] = []
     started = time.perf_counter()
+
+    def server() -> Server:
+        """The model, started the first time something is not in the cache."""
+        if not servers:
+            exe, weights, mmproj = ensure(log, model)
+            servers.append(Server(exe, weights, mmproj, cfg))
+            servers[0].start(cancel)
+        return servers[0]
+
     try:
         if todo:
-            exe, weights, mmproj = ensure(log, model)
             log(f"   🤖 AI review of {len(queue_)} moments ({model['name']}, offline)…")
-            server = Server(exe, weights, mmproj, cfg)
-            server.start(cancel)
+            server()
         for index, moment in enumerate(queue_, start=1):
             cancel.check()
             if skip is not None and skip.is_set():
@@ -470,7 +523,7 @@ def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict,
             if key not in store:
                 tick = time.perf_counter()
                 try:
-                    store[key] = _judge(server, path, moment, heard, screen, cfg, cancel, menus, signals)
+                    store[key] = _judge(server(), path, moment, heard, screen, cfg, cancel, menus, signals)
                 except video_io.Cancelled:
                     raise
                 except Exception as error:  # noqa: BLE001 -- one bad answer does not stop the review
@@ -481,14 +534,17 @@ def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict,
                 left = sum(1 for m in queue_[index:] if _key(m, menus, lead) not in store) * each
                 log(f"   🤖 {index}/{len(queue_)} · {store[key]['score']}/10 {store[key]['title']} · "
                     f"~{max(0, left) / 60:.0f} min left")
+            _heal(store[key], moment, menus)
             _apply(moment, store[key], cfg)
             summary["reviewed"] += 1
             progress(index, len(queue_))
-        if server is not None and not summary["skipped"] and cfg.get("rerank_top", 0) > 1:
+        # Always, not only when the model was started for new reviews: the comparisons are cached too, and
+        # skipping them made a reopened recording rank its clips differently from the first run.
+        if not summary["skipped"] and cfg.get("rerank_top", 0) > 1:
             summary["reranked"] = _rerank(server, path, moments, store, store_file, cfg, log, cancel, menus)
     finally:
-        if server is not None:
-            server.stop()
+        for running in servers:
+            running.stop()
     summary["seconds"] = round(time.perf_counter() - started, 1)
     return summary
 
@@ -582,9 +638,24 @@ def finish(answer: dict, at: list[float], start: float, pieces: list) -> dict:
     answer["best_moment_at"] = second("best_moment_frame", (len(at) + 1) // 2)
     answer["frames_at"] = [round(x, 1) for x in at]
     answer["window_start"] = start
-    if len(pieces) > 1:
+    if [tuple(p) for p in pieces] != [(start, end_of(pieces))]:
+        # Also ONE piece that starts after the window (its lead-in was a menu): without the pieces, the
+        # answer's seconds would count from the window start and land up to look_before_s too early.
         answer["pieces"] = [list(p) for p in pieces]
     return answer
+
+
+def end_of(pieces: list) -> float:
+    return float(pieces[-1][1]) if pieces else 0.0
+
+
+def _heal(answer: dict, moment, menus: list) -> None:
+    """Answers cached before the fix in `finish`: a window whose lead-in was all menu lost its one piece."""
+    if "pieces" in answer or "window_start" not in answer or not menus:
+        return
+    pieces = subtract(answer["window_start"], moment.end, menus)
+    if pieces and [tuple(p) for p in pieces] != [(answer["window_start"], moment.end)]:
+        answer["pieces"] = [list(p) for p in pieces]
 
 
 def _apply(moment, answer: dict, cfg: dict) -> None:
@@ -617,13 +688,14 @@ PAIR_PROMPT = """Two candidate clips from the same {game} recording. The first {
 spectacular from the first seconds? Answer A or B and why, briefly. Clip A: {ta}. Clip B: {tb}."""
 
 
-def _rerank(server: Server, path: Path, moments: list, store: dict, store_file: Path, cfg: dict, log, cancel,
+def _rerank(server, path: Path, moments: list, store: dict, store_file: Path, cfg: dict, log, cancel,
             menus: list | None = None) -> int:
     """One bubble pass over the top reviewed moments, comparing neighbours two at a time.
 
     Absolute 0-10 scores drift from one answer to the next; "which of these two
     is better" is steadier. Each swap trades the two moments' scores, so the
-    order everywhere (cards, curve) follows the comparison.
+    order everywhere (cards, curve) follows the comparison. `server` is called only
+    for a comparison that is not cached, and starts the model the first time.
     """
     top = sorted((m for m in moments if m.ai), key=lambda m: -m.score)[: int(cfg["rerank_top"])]
     if len(top) < 2:
@@ -645,7 +717,7 @@ def _rerank(server: Server, path: Path, moments: list, store: dict, store_file: 
                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(p).decode()}}
                 for p in pics[0] + pics[1]]
             try:
-                store[key] = server.ask(content, 150, schema=PAIR_SCHEMA, raw=True)
+                store[key] = server().ask(content, 150, schema=PAIR_SCHEMA, raw=True)
             except Exception as error:  # noqa: BLE001
                 log(f"   ⚠️  Comparison skipped: {error}")
                 continue

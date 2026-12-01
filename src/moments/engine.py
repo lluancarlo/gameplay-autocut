@@ -35,6 +35,7 @@ class Moment:
     evidence: list[Evidence] = field(default_factory=list)
     explanation: str = ""
     motion: dict | None = None      # camera / local optical-flow summary, for the strongest moments only
+    motion_track: list = field(default_factory=list)   # [real second, scene, camera] px/frame: for the AI review
     detector_score: int = 0         # the score before the AI review
     marked: float | None = None     # the player said "clipar agora" at this second
     ai: dict | None = None          # the AI review: score 0-10, title, description, event
@@ -309,15 +310,30 @@ def _motion(path: Path, moments: list[Moment], ctx, log, span: Span, cancel, tl:
             continue
         start, end = max(pieces, key=lambda p: p[1] - p[0])
         try:
-            measured = motion.window(path, start, end, float(mcfg["fps"]), aspect, cancel).summary()
+            motion_raw = motion.window(path, start, end, float(mcfg["fps"]), aspect, cancel)
+            measured = motion_raw.summary()
         except video_io.Cancelled:
             raise
         except Exception as error:  # noqa: BLE001 -- motion is extra evidence, never a reason to fail
             log(f"   ⚠️  Motion skipped for {clock(moment.start)}: {error}")
             continue
         moment.motion = measured
+        moment.motion_track = _per_second(motion_raw, start)
         _label(moment, ctx, measured)
         span.at(index / len(top))
+
+
+def _per_second(measured, start: float) -> list[list[float]]:
+    """The flow averaged per second of the recording, in px per frame at 320 px: [second, scene (what moves
+    that the camera does not explain), camera]. Raw on purpose: driving alone saturates any fixed scale, so
+    the AI review compares each second with the clip's own usual level instead."""
+    if len(measured.local) == 0 or measured.fps <= 0:
+        return []
+    seconds: dict[int, list[int]] = {}
+    for i in range(len(measured.local)):
+        seconds.setdefault(int(start + i / measured.fps), []).append(i)
+    return [[second, round(float(np.mean(measured.local[idx])), 1), round(float(np.mean(measured.camera[idx])), 1)]
+            for second, idx in sorted(seconds.items())]
 
 
 def _busy(curves: dict, vis, m: int) -> np.ndarray:
@@ -498,17 +514,20 @@ def _fit(probs: np.ndarray, names: list[str], n: int) -> tuple[np.ndarray, list[
     return probs, names
 
 
-def _judge_signals(sounds: dict, vis, tl: Timeline, cfg: dict) -> SimpleNamespace:
+def _judge_signals(sounds: dict, vis, tl: Timeline, cfg: dict, loudness_db=None) -> SimpleNamespace:
     """What the AI review's timeline reads, second by second on the real timeline: each sound group's
-    probability and AudioSet class, and what the picture looks like most (with how strongly)."""
+    probability and AudioSet class, what the picture looks like most (with how strongly), and the level in dB."""
     seen = None
+    hidden = set(cfg.get("judge", {}).get("hide_concepts", []))
     if vis is not None and vis.relative:
-        names = list(vis.relative)
+        names = [k for k in vis.relative if k not in hidden] or list(vis.relative)
         stack = np.stack([vis.relative[k] for k in names])
         strongest = stack.argmax(axis=0)
         phrases = np.array([vis.describe.get(names[i], names[i]) for i in strongest], dtype=object)
         seen = (tl.expand(stack.max(axis=0)), list(tl.expand(phrases, fill="")))
-    return SimpleNamespace(sounds=sounds, seen=seen, present=float(cfg["labels"]["present"]))
+    hidden_phrases = [vis.describe.get(k, k) for k in hidden] if vis is not None else []
+    return SimpleNamespace(sounds=sounds, seen=seen, present=float(cfg["labels"]["present"]), loudness_db=loudness_db,
+                           hidden=hidden_phrases)
 
 
 def fuse(curves: dict[str, np.ndarray], cfg: dict,
@@ -690,8 +709,9 @@ def find_moments(
     action = np.maximum(groups["gunfire"][0], groups["explosion"][0])
     action_labels = [g if a >= e else x for a, e, g, x in
                      zip(groups["gunfire"][0], groups["explosion"][0], groups["gunfire"][1], groups["explosion"][1])]
+    loudness_db = signals.loudness_db(voice_samples, n)   # real timeline, dB: the AI review's "loud +N dB"
     curves = {
-        "loudness": signals.loudness(tl.condense(signals.loudness_db(voice_samples, n)), cfg["loudness"]),
+        "loudness": signals.loudness(tl.condense(loudness_db), cfg["loudness"]),
         "reaction": signals.reaction(groups["reaction"][0], cfg["reaction"]),
         "action": signals.action(action, cfg["action"]),
     }
@@ -811,7 +831,7 @@ def find_moments(
                     + ("" if title_language == "pt" else f"-{title_language}"))
         review = judge.review(path, duration, moments, heard, screen, jcfg, cache, menus=tl.menus, log=log,
                               progress=whole.slice(0.84, 0.995).counting(), cancel=cancel, skip=review_skip,
-                              signals=_judge_signals(heard_by_second, vis, tl, cfg))
+                              signals=_judge_signals(heard_by_second, vis, tl, cfg, loudness_db))
     if min_ai is not None and review is not None:
         reviewed = sum(1 for k in moments if k.ai and k.ai.get("score") is not None)
         moments = [k for k in moments if k.marked is not None

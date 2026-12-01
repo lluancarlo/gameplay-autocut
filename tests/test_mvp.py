@@ -211,3 +211,47 @@ def test_frame_answers_are_held_to_the_frames_shown():
     schema = judge.schema_for(15)
     assert schema["properties"]["best_moment_frame"]["maximum"] == 15
     assert "maximum" not in judge.SCHEMA["properties"]["best_moment_frame"]       # the shared schema is untouched
+
+
+def test_motion_is_kept_per_second_raw():
+    from src.moments.motion import Motion
+
+    measured = Motion(camera=np.array([2.0] * 10 + [8.0] * 10), local=np.array([8.0] * 10 + [2.0] * 10), fps=10.0)
+    assert engine._per_second(measured, 100.0) == [[100, 8.0, 2.0], [101, 2.0, 8.0]]   # 10 samples a second
+    halves = engine._per_second(Motion(np.array([0.0] * 10), np.array([4.0] * 5 + [2.0] * 5), 10.0), 100.5)
+    assert [s for s, _l, _c in halves] == [100, 101]                                   # split at the second
+    assert engine._per_second(Motion(np.zeros(0), np.zeros(0), 10.0), 0) == []
+
+
+def test_the_timeline_flags_what_stands_out_from_the_clip_itself():
+    db = np.full(200, -22.0)
+    db[105] = -16.0                                                   # 6 dB over the clip's usual
+    signals = SimpleNamespace(sounds={}, present=0.3, seen=None, loudness_db=db)
+    track = [[s, 9.0, 3.0] for s in range(100, 115)]
+    track[6] = [106, 33.0, 23.0]                                      # the flip: 3.7x the scene, ~8x the camera
+    moment = SimpleNamespace(explanation="", peak=None, motion_track=track)
+    rows = judge.timeline(moment, [(100.0, 115.0)], voice.Voice("none"), None, signals)
+    assert rows == ["  5s: loud +6 dB", "  6s: motion x3.7 · camera x8"]   # ordinary driving: not mentioned
+
+
+def test_hidden_picture_concepts_never_reach_the_ai():
+    line = "No clear event — much louder than usual, looks like a building collapsing in a video game, vehicle"
+    assert judge._without(line, ["a building collapsing in a video game"]) == "No clear event — much louder than usual, vehicle"
+    assert judge._without("Combat — looks like a building collapsing in a video game", ["a building collapsing in a video game"]) == "Combat"
+    assert judge._without(line, []) == line
+    heard = voice.Voice("none")
+    signals = SimpleNamespace(sounds={}, present=0.3, seen=None, hidden=["a building collapsing in a video game"])
+    text = judge.dossier(SimpleNamespace(explanation=line), 100, 130, heard, None, "GTA 6", signals=signals)
+    assert "collapsing" not in text and "much louder than usual" in text
+
+
+def test_the_ai_timeline_leaves_out_hidden_concepts():
+    from types import SimpleNamespace as NS
+
+    from src.moments.timeline import Timeline
+
+    vis = NS(relative={"collapse": np.array([1.0, 0.1]), "crash": np.array([0.7, 0.9])},
+             describe={"collapse": "a building collapsing", "crash": "a car flipping over"})
+    out = engine._judge_signals({}, vis, Timeline.identity(2), {"labels": {"present": 0.3},
+                                                                  "judge": {"hide_concepts": ["collapse"]}})
+    assert list(out.seen[1]) == ["a car flipping over", "a car flipping over"] and out.hidden == ["a building collapsing"]

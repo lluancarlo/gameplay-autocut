@@ -116,3 +116,24 @@ def test_game_ducks_under_a_separate_voice_track():
     assert "sidechaincompress" in graph and "[0:a:1]afftdn" in graph and graph.endswith("[a0]")
     assert "sidechaincompress" not in composer._audio_graph(0, 2, None, cfg)
     assert composer._audio_graph(0, 1, None, cfg) == "[0:a:0]anull[a0]"
+
+
+def test_reel_audio_is_stamped_continuously(tmp_path):
+    """loudnorm hands on its first ~2.5 s with squeezed timestamps; VLC then drops them and the reel starts mute."""
+    import subprocess
+
+    from src import video_io
+
+    clip = tmp_path / "c.mp4"
+    subprocess.run([video_io.ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=8",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=8", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-shortest", str(clip)], check=True)
+    info = video_io.probe(clip)
+    dest = tmp_path / "reel.mp4"
+    composer.render(clip, dest, composer.Short(1.0, 7.0, segments=[(1.0, 3.0), (4.0, 7.0)]), shorts.Settings.load(),
+                    info, audio_tracks=1)
+    rows = [r.split(",") for r in subprocess.run(
+        [video_io.ffmpeg_exe(), "-v", "error", "-i", str(dest), "-map", "0:a", "-c", "copy", "-f", "framecrc", "-"],
+        capture_output=True, text=True, check=True).stdout.splitlines() if r and not r.startswith("#")]
+    pts = [int(r[2]) for r in rows]
+    assert all(b - a == 1024 for a, b in zip(pts, pts[1:])), "audio packets must follow each other 1024 samples apart"
