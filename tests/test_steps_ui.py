@@ -401,8 +401,8 @@ def test_reel_pieces_match_what_the_render_cuts():
     from src import pipeline
 
     item = {"start": 100.0, "end": 130.0, "peak": 120.0, "best_at": None, "menus": [[110, 115]]}
-    assert pipeline.reel_pieces(item, False) == [(100.0, 110.0), (115.0, 130.0)]
-    assert pipeline.reel_pieces(item, True) == [(119.25, 120.75), (100.0, 110.0), (115.0, 130.0)]
+    assert pipeline.reel_pieces(item, None) == [(100.0, 110.0), (115.0, 130.0)]
+    assert pipeline.reel_pieces(item, (119.25, 120.75)) == [(119.25, 120.75), (100.0, 110.0), (115.0, 130.0)]
 
 
 def _frame_image():
@@ -446,6 +446,7 @@ def reels(app, tmp_path, monkeypatch):
     prefs = steps.Prefs()
     prefs.set("framing/mode", "bars")
     prefs.set("shorts/teaser", False)
+    monkeypatch.setattr("src.reels_panel.grab_frame", lambda path: None)   # the recording is not a real file
     tab = steps.ShortsStep(prefs)
     analysis = _analysis(tmp_path)
     clips = [(100.0, 130.0, 120.0, "loud", {"title": "Big jump"}), (200.0, 220.0, 210.0, "loud", {})]
@@ -459,10 +460,24 @@ def test_picking_a_reel_loads_its_pieces_into_the_player(reels):
     assert tab.clip_list.count() == 2 and tab.clip_list.currentRow() == 0
     assert tab.player.reel.pieces == [(100.0, 110.0), (115.0, 130.0)] and not tab.player.file_mode
     assert not tab.file_button.isEnabled() and tab.one_button.isEnabled()
-    tab.teaser_box.setChecked(True)
+    tab.panel.add_element("teaser")
     assert tab.player.reel.teaser and tab.player.reel.pieces[0] == (119.25, 120.75)
     tab.clip_list.setCurrentRow(1)
     assert tab.player.reel.pieces[-1] == (200.0, 220.0)
+
+
+def test_elements_follow_the_selected_reel_and_apply_to_all(reels):
+    tab, _analysis_, _clips, _tmp = reels
+    assert tab.panel.cuts == [(100.0, 130.0), (200.0, 220.0)]
+    tab.panel.add_element("title")                    # reel 1 only
+    assert tab.player.template.title is not None
+    tab.clip_list.setCurrentRow(1)
+    assert tab.player.template.title is None and tab.panel.template.title is None
+    tab.clip_list.setCurrentRow(0)
+    assert tab.player.template.title is not None
+    tab.panel.apply_to_all()
+    tab.clip_list.setCurrentRow(1)
+    assert tab.player.template.title is not None
 
 
 def test_a_rendered_reel_plays_as_the_file_and_survives_coming_back(reels):
@@ -482,26 +497,3 @@ def test_a_rendered_reel_plays_as_the_file_and_survives_coming_back(reels):
     tab.prepare(analysis, moved)                       # the cut changed in tab 2: the file is stale
     assert not tab.clip_list.item(0).text().startswith("✅") and not tab.file_button.isEnabled()
     assert not tab.player.file_mode
-
-
-# -- webcam framing ----------------------------------------------------------------------------------
-
-
-def test_webcam_framing_dialog(app, tmp_path, monkeypatch):
-    from PySide6.QtGui import QPixmap
-    from src import steps
-
-    monkeypatch.setattr(steps, "settings_file", lambda: tmp_path / "s.ini")
-    prefs = steps.Prefs()
-    monkeypatch.setattr(steps, "grab_frame", lambda path: QPixmap(640, 360))
-    dialog = steps.FramingDialog(None, prefs, "x.mp4")
-    assert dialog.mode.findData("webcam") == 1
-    dialog.mode.setCurrentIndex(1)
-    assert dialog.opacity.isEnabled() and not dialog.zoom.isEnabled() and dialog.selector.isEnabled()
-    sel = dialog.selector
-    sel.setFixedSize(360, 200)
-    sel.set_rect((0.5, 0.25, 0.25, 0.5))
-    assert sel._px().getRect() == pytest.approx((180, 50, 90, 100))
-    assert steps.parse_rect(prefs.get("framing/cam_rect")) == pytest.approx((0.5, 0.25, 0.25, 0.5))
-    prefs.save()
-    assert steps.parse_rect(steps.Prefs().get("framing/cam_rect")) == pytest.approx((0.5, 0.25, 0.25, 0.5))

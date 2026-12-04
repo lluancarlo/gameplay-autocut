@@ -1,6 +1,6 @@
 """Render one short: optional teaser, the clip (minus any menus inside it), captions, framing, clean audio.
 
-    [teaser: 1.5 s of the best moment] + [piece] + [piece] ...  ->  1080x1920, captions burned in
+    [teaser: a few seconds of the best moment] + [piece] + [piece] ...  ->  1080x1920, captions burned in
 
 Every piece is its own seek into the recording, reframed the same way, then
 all are concatenated. One ffmpeg call per short.
@@ -24,7 +24,6 @@ from pathlib import Path
 
 from . import captions, config, shorts, video_io
 
-TEASER_S = 1.5
 FADE_S = 0.02    # a few milliseconds of fade at every cut: no click where two pieces meet
 
 
@@ -32,14 +31,16 @@ FADE_S = 0.02    # a few milliseconds of fade at every cut: no click where two p
 class Short:
     start: float
     end: float
-    teaser_at: float | None = None                       # centre of the teaser, seconds in the recording
+    teaser_span: tuple[float, float] | None = None        # (start, stop) of the teaser, seconds in the recording
     captions: Path | None = None                          # .ass file, timed on the short's own timeline
     segments: list[tuple[float, float]] = field(default_factory=list)  # what is kept of [start, end] (menus cut out); empty = all
     voice_track: int | None = None                        # the player's microphone track, when separate
+    fade_s: float | None = None                           # teaser -> clip fade; 0 = dry cut; None = shorts.json teaser.fade_s
 
     @property
     def teaser(self) -> float:
-        return TEASER_S if self.teaser_at is not None else 0.0
+        """Seconds the teaser plays (0 without one)."""
+        return self.teaser_span[1] - self.teaser_span[0] if self.teaser_span else 0.0
 
     @property
     def pieces(self) -> list[tuple[float, float]]:
@@ -61,9 +62,9 @@ def teaser_fade() -> float:
 
 def boundary_fades(short: Short, index: int, length: float) -> tuple[float, float]:
     """(fade in, fade out) seconds of piece `index`: out at the end of the teaser, in at the first segment."""
-    if short.teaser_at is None or index > 1:
+    if short.teaser_span is None or index > 1:
         return 0.0, 0.0
-    d = min(teaser_fade(), length / 2)
+    d = min(teaser_fade() if short.fade_s is None else short.fade_s, length / 2)
     return (0.0, d) if index == 0 else (d, 0.0)
 
 
@@ -105,8 +106,8 @@ def render(source: Path, dest: Path, short: Short, settings: shorts.Settings, in
     codec, options = video_io._encoder()
     acfg = audio_settings()
     pieces = []                       # (seek, length)
-    if short.teaser_at is not None:
-        pieces.append((max(0.0, short.teaser_at - TEASER_S / 2), TEASER_S))
+    if short.teaser_span is not None:
+        pieces.append((short.teaser_span[0], short.teaser))
     for a, b in short.pieces:
         pieces.append((a, b - a))
 
@@ -151,9 +152,14 @@ def render(source: Path, dest: Path, short: Short, settings: shorts.Settings, in
     args += ["-filter_complex", ";".join(graph), "-map", f"[{video_out}]"]
     if audio_tracks:
         args += ["-map", f"[{audio_out}]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
-    args += ["-c:v", codec, *options, "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dest)]
-    if progress is not None:
-        video_io._run_reporting(args, short.length, progress, cancel)
-    else:
-        video_io._run(args, cancel)
+    part = dest.with_name(dest.stem + ".part.mp4")     # written beside dest, renamed over it only when done:
+    args += ["-c:v", codec, *options, "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(part)]   # a cancel never truncates an existing reel
+    try:
+        if progress is not None:
+            video_io._run_reporting(args, short.length, progress, cancel)
+        else:
+            video_io._run(args, cancel)
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
     return codec

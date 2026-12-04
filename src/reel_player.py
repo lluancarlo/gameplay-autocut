@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVB
 from PySide6.QtGui import QFont, QFontMetricsF, QPainterPath
 
 from . import captions, shorts
+from .reel_elements import Template, TextStyle
 from .timeline_view import clock
 
 FRAME_MAX_H = 720          # frames are kept at most this tall: plenty for a 9:16 preview
@@ -32,6 +33,20 @@ SETTLE_S = 0.3             # after a seek, how long a stale position is not take
 TEASER_COLOR = QColor(241, 194, 27)
 PIECE_COLOR = QColor(69, 137, 255)
 FILE_COLOR = QColor(36, 161, 72)
+
+
+EDGE_PX = 5                # how close to the teaser's right edge the pointer grabs it
+
+
+def drag_seconds(pixels: float, reel_length: float, bar_width: int) -> float:
+    """Seconds the bar covers per `pixels` of drag (the bar keeps 4 px of margin on each side)."""
+    return pixels * reel_length / max(1, bar_width - 8)
+
+
+def stop_length(x: float, bar_width: int, rest: float) -> float:
+    """Teaser length that puts the teaser's right edge at pixel `x`, when `rest` seconds of reel follow it."""
+    f = min(max((x - 4) / max(1, bar_width - 8), 0.0), 0.95)
+    return rest * f / (1 - f)
 
 
 # --------------------------------------------------------------------------- the reel's clock
@@ -148,10 +163,11 @@ def compose(painter: QPainter, target: QRectF, image: QImage, source: QSize, set
     painter.restore()
 
 
-def _outlined(painter: QPainter, x: float, baseline: float, text: str, font: QFont, fill: QColor) -> None:
+def _outlined(painter: QPainter, x: float, baseline: float, text: str, font: QFont, fill: QColor,
+              border: QColor, width: float) -> None:
     path = QPainterPath()
     path.addText(x, baseline, font, text)
-    painter.setPen(QPen(QColor(0, 0, 0), 12, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    painter.setPen(QPen(border, 2 * width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawPath(path)
     painter.setPen(Qt.PenStyle.NoPen)
@@ -159,36 +175,53 @@ def _outlined(painter: QPainter, x: float, baseline: float, text: str, font: QFo
     painter.drawPath(path)
 
 
-def draw_overlay(painter: QPainter, target: QRectF, settings: shorts.Settings, source: QSize, mode: str, *,
-                 title: str = "", voice: list[tuple[str, bool]] | None = None, game: str | None = None) -> None:
-    """The text the render burns in, approximately, over the reel drawn into `target`: the title in the
-    top band, or the voice caption at the bottom (the word being said in yellow) and the game's subtitle at the top."""
+def _font(style: TextStyle, size: int | None = None) -> QFont:
+    font = QFont(style.font)
+    font.setBold(True)
+    font.setPixelSize(size or style.size)
+    return font
+
+
+def _baseline(metrics: QFontMetricsF, centre_y: float) -> float:
+    """The baseline that puts a line's box (ascent + descent) around `centre_y`, as libass's an5 does."""
+    return centre_y - metrics.height() / 2 + metrics.ascent()
+
+
+def draw_overlay(painter: QPainter, target: QRectF, settings: shorts.Settings, *,
+                 caption: TextStyle | None = None, title: TextStyle | None = None, title_text: str = "",
+                 voice: list[tuple[str, bool]] | None = None, game: str | None = None) -> None:
+    """The text the render burns in, approximately, over the reel drawn into `target`.
+
+    `caption` and `title` are the very TextStyles captions.write turns into ASS styles (position = centre of
+    the text on the 1080x1920 canvas, size, colours, outline, font), so preview and render read one source.
+    voice: the caption's words as (word, is the one being said), the one being said in yellow;
+    game: the game's subtitle, drawn at the top as before."""
     cw, ch = settings.canvas_w, settings.canvas_h
     painter.save()
     painter.translate(target.topLeft())
     painter.scale(target.width() / cw, target.height() / ch)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    black = QFont("Arial Black")
-    black.setPixelSize(captions.TITLE_SIZE)
-    if title:
-        rows, size, margin = captions.title_layout(
-            title, captions.top_band(source.width(), source.height(), settings, mode))
-        black.setPixelSize(size)
-        metrics = QFontMetricsF(black)
+    if title is not None and title_text:
+        font = _font(title)
+        metrics = QFontMetricsF(font)
+        rows = captions.wrap_title(title_text, captions.title_width(title.size))
         for n, row in enumerate(rows):
-            _outlined(painter, (cw - metrics.horizontalAdvance(row)) / 2, margin + n * size * 1.2 + size * 0.95,
-                      row, black, QColor(255, 255, 255))
-    if voice:
-        black.setPixelSize(76)
+            y = title.y + (n - (len(rows) - 1) / 2) * metrics.height()
+            _outlined(painter, title.x - metrics.horizontalAdvance(row) / 2, _baseline(metrics, y), row, font,
+                      QColor(title.color), QColor(title.border_color), title.border)
+    if caption is not None and voice:
         text = " ".join(word for word, _now in voice)
-        width = QFontMetricsF(black).horizontalAdvance(text)
+        size = caption.size
+        width = QFontMetricsF(_font(caption)).horizontalAdvance(text)
         if width > cw - 120:                                   # one line: shrink to fit
-            black.setPixelSize(max(30, int(76 * (cw - 120) / width)))
-        metrics = QFontMetricsF(black)
-        x = (cw - metrics.horizontalAdvance(text)) / 2
-        for n, (word, now) in enumerate(voice):
-            _outlined(painter, x, ch - 260 - metrics.descent(), word, black,
-                      QColor(255, 255, 0) if now else QColor(255, 255, 255))
+            size = max(30, int(size * (cw - 120) / width))
+        font = _font(caption, size)
+        metrics = QFontMetricsF(font)
+        x = caption.x - metrics.horizontalAdvance(text) / 2
+        for word, now in voice:
+            _outlined(painter, x, _baseline(metrics, caption.y), word, font,
+                      QColor("#" + captions.YELLOW) if now else QColor(caption.color),
+                      QColor(caption.border_color), caption.border)
             x += metrics.horizontalAdvance(word + " ")
     if game:
         font = QFont("Arial")
@@ -239,17 +272,22 @@ class Canvas(QWidget):
             painter.drawImage(fit, p.image)
             return
         compose(painter, rect, p.image, p.source_size, p.settings, p.mode)
-        draw_overlay(painter, rect, p.settings, p.source_size, p.mode, **p.overlay_now())
+        draw_overlay(painter, rect, p.settings, caption=p.template.caption, title=p.template.title,
+                     title_text=p.title, **p.overlay_now())
 
 
 class ReelBar(QWidget):
     """The reel's own timeline: its pieces back to back (the teaser in yellow), a mark at every jump,
-    the playhead. Click or drag to move."""
+    the playhead. Click or drag to move; drag the teaser (its body shifts it, its right edge sizes it)."""
 
     seek = Signal(float)   # reel seconds
+    teaser_drag_begin = Signal()
+    teaser_drag_end = Signal()
+    teaser_dragged = Signal(str, float)   # "move" or "stop", seconds since the press (recording seconds)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._drag: tuple[str, float, float, float, float] | None = None
         self.reel: Reel | None = None
         self.position = 0.0
         self.color = PIECE_COLOR
@@ -285,17 +323,54 @@ class ReelBar(QWidget):
         x = self._x(self.position)
         painter.drawLine(QPointF(x, 0), QPointF(x, self.height()))
 
+    def teaser_hit(self, x: float) -> str | None:
+        """"stop" on the right edge of the teaser piece, "move" on its body, None elsewhere."""
+        if self.reel is None or not self.reel.teaser or self.reel.length <= 0:
+            return None
+        end = self._x(self.reel.pieces[0][1] - self.reel.pieces[0][0])
+        if abs(x - end) <= EDGE_PX:
+            return "stop"
+        return "move" if self._x(0) <= x < end else None
+
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.reel is not None:
-            self.seek.emit(self._t(event.position().x()))
+        if event.button() != Qt.MouseButton.LeftButton or self.reel is None:
+            return
+        x = event.position().x()
+        kind = self.teaser_hit(x)
+        if kind is None:
+            self._drag = None
+            self.seek.emit(self._t(x))
+            return
+        teaser = self.reel.pieces[0][1] - self.reel.pieces[0][0]
+        # kind, press x, seconds per pixel, teaser length, the rest of the reel
+        self._drag = (kind, x, drag_seconds(1, self.reel.length, self.width()), teaser, self.reel.length - teaser)
+        if kind == "move":                       # a plain click on the teaser still seeks
+            self.seek.emit(self._t(x))
+        self.teaser_drag_begin.emit()
 
     def mouseMoveEvent(self, event) -> None:
         if self.reel is None:
             return
+        x = event.position().x()
         if event.buttons() & Qt.MouseButton.LeftButton:
-            self.seek.emit(self._t(event.position().x()))
+            if self._drag is not None:
+                kind, start, per_pixel, teaser, rest = self._drag
+                if kind == "move":
+                    self.teaser_dragged.emit(kind, (x - start) * per_pixel)
+                else:   # the edge follows the pointer even though the bar's scale changes with the teaser
+                    self.teaser_dragged.emit(kind, stop_length(x, self.width(), rest) - teaser)
+            else:
+                self.seek.emit(self._t(x))
             return
-        self.setToolTip(self.describe(self._t(event.position().x())))
+        hit = self.teaser_hit(x)
+        self.setCursor(Qt.CursorShape.SizeHorCursor if hit == "stop" else
+                       Qt.CursorShape.OpenHandCursor if hit == "move" else Qt.CursorShape.ArrowCursor)
+        self.setToolTip(self.describe(self._t(x)))
+
+    def mouseReleaseEvent(self, _event) -> None:
+        if self._drag is not None:
+            self._drag = None
+            self.teaser_drag_end.emit()
 
     def describe(self, at: float) -> str:
         """What is under the pointer: the teaser, a jump, or plain clip."""
@@ -323,7 +398,7 @@ class ReelPlayer(QWidget):
         self.source_size = QSize()
         self.settings: shorts.Settings | None = None
         self.mode = "bars"
-        self.overlay, self.title = "none", ""
+        self.template, self.title = Template(), ""
         self._words = self._subtitles = None
         self._groups: list[list] = []
         self._lines: list = []
@@ -405,22 +480,23 @@ class ReelPlayer(QWidget):
         self._load(path, Reel([(0.0, 1e9)]), file_mode=True, fps=fps, play=play)
         self._duration(self.player.duration())
 
-    def set_overlay(self, kind: str, title: str = "", words: list | None = None, subtitles: list | None = None) -> None:
-        """What the preview writes over the picture: "captions", "title" or "none" (as the render will)."""
-        self.overlay, self.title = kind, title
-        if kind == "captions" and (words is not self._words or subtitles is not self._subtitles):
+    def set_template(self, template: Template, title: str = "", words: list | None = None,
+                     subtitles: list | None = None) -> None:
+        """What the preview writes over the picture, as the render will: the template's caption (from
+        `words`, the voice words, and `subtitles`, the game's) and title (the text `title`) in their styles.
+        Call it again whenever a style, an element or the title changes; it repaints at once."""
+        self.template, self.title = template, title
+        if template.caption is not None and (words is not self._words or subtitles is not self._subtitles):
             self._words, self._subtitles = words, subtitles
             self._groups = captions.chunks(sorted(words or [], key=lambda w: w.start))
             self._lines = captions.game_lines(subtitles or [])
         self.canvas.update()
 
     def overlay_now(self) -> dict:
-        """draw_overlay's text at the playhead."""
+        """draw_overlay's caption text at the playhead (the title needs no playhead)."""
         if self.file_mode or self.reel is None:
             return {}
-        if self.overlay == "title":
-            return {"title": self.title}
-        if self.overlay == "captions" and not (self.reel.teaser and self._piece == 0):   # no captions in the teaser
+        if self.template.caption is not None and not (self.reel.teaser and self._piece == 0):   # no captions in the teaser
             voice, game = captions.caption_at(self._groups, self._lines, self._file_pos)
             return {"voice": voice, "game": game}
         return {}
@@ -460,6 +536,8 @@ class ReelPlayer(QWidget):
         self.seek(min(keep, reel.length))
         if play:
             self.player.play()
+        else:
+            self.player.pause()          # a paused player still decodes and shows the frame it sits on
         self.timer.start()
         self.canvas.update()
 
@@ -502,6 +580,10 @@ class ReelPlayer(QWidget):
         if self.reel is None:
             return 0.0
         return self.reel.to_reel(self._piece, self._file_pos)
+
+    def file_position(self) -> float:
+        """Where the playhead is in the recording (seconds)."""
+        return self._file_pos
 
     def seek(self, t: float) -> None:
         if self.reel is not None:

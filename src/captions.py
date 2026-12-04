@@ -16,7 +16,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-FONTS_DIR = "C:/Windows/Fonts"   # libass needs a fonts folder; Arial Black ships with Windows
+from .reel_elements import TextStyle
+
+FONTS_DIR = "C:/Windows/Fonts"   # libass looks here for the font family; Arial Black ships with Windows
 HEADER = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -26,15 +28,28 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Voice,Arial Black,76,&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,1,0,0,0,100,100,0,0,1,6,2,2,60,60,{voice_margin},1
-Style: Game,Arial,52,&H00F0F0F0,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,3,4,0,8,80,80,{game_margin},1
-Style: Title,Arial Black,64,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,0,0,1,6,2,8,60,60,150,1
-
+{styles}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-YELLOW = "{\\c&H00FFFF&}"
-WHITE = "{\\c&HFFFFFF&}"
+GAME_STYLE = "Style: Game,Arial,52,&H00F0F0F0,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,3,4,0,8,80,80,300,1"
+YELLOW = "FFFF00"   # #rrggbb of the word being said
+
+
+def bgr(color: str) -> str:
+    """'#rrggbb' as ASS's BBGGRR."""
+    c = color.lstrip("#")
+    return f"{c[4:6]}{c[2:4]}{c[0:2]}".upper()
+
+
+def text_style(name: str, style: TextStyle) -> str:
+    """One ASS style line from a TextStyle, centred on the text (an5): each event's pos() gives the centre."""
+    return (f"Style: {name},{style.font},{style.size},&H00{bgr(style.color)},&H0000FFFF,&H00{bgr(style.border_color)},"
+            f"&H64000000,1,0,0,0,100,100,0,0,1,{style.border},2,5,60,60,0,1")
+
+
+def pos(style: TextStyle) -> str:
+    return "{\\pos(%d,%d)}" % (style.x, style.y)
 
 
 @dataclass
@@ -77,8 +92,10 @@ def _place(a: float, b: float, pieces: list[tuple[float, float]], offset: float)
     return out
 
 
-def voice_events(words: list, pieces: list[tuple[float, float]], offset: float) -> list[str]:
-    """One event per word: its chunk shown, the word itself in yellow, upper case."""
+def voice_events(words: list, pieces: list[tuple[float, float]], offset: float, style: TextStyle) -> list[str]:
+    """One event per word: its chunk shown, the word itself in yellow, upper case, centred at the style's x, y."""
+    base = "{\\c&H%s&}" % bgr(style.color)
+    now = "{\\c&H%s&}" % bgr(YELLOW)
     start, end = pieces[0][0], pieces[-1][1]
     inside = [w for w in words if start <= w.start < end]
     events = []
@@ -87,9 +104,9 @@ def voice_events(words: list, pieces: list[tuple[float, float]], offset: float) 
         for i, word in enumerate(group):
             show_from = word.start
             show_to = group[i + 1].start if i + 1 < len(group) else max(word.end, word.start + 0.4)
-            text = " ".join((YELLOW + t + WHITE) if j == i else t for j, t in enumerate(texts))
+            text = " ".join((now + t + base) if j == i else t for j, t in enumerate(texts))
             for a, b in _place(show_from, show_to, pieces, offset):
-                events.append(f"Dialogue: 0,{_time(a)},{_time(b)},Voice,,0,0,0,,{text}")
+                events.append(f"Dialogue: 0,{_time(a)},{_time(b)},Voice,,0,0,0,,{pos(style)}{text}")
     return events
 
 
@@ -116,35 +133,45 @@ def game_events(lines: list[Line], pieces: list[tuple[float, float]], offset: fl
     return events
 
 
-def write(path: Path, start: float, end: float, *, voice_words: list | None = None,
-          subtitles: list[dict] | None = None, offset: float = 0.0,
-          pieces: list[tuple[float, float]] | None = None) -> Path | None:
+def write(path: Path, start: float, end: float, *, caption: TextStyle | None = None, title: TextStyle | None = None,
+          title_text: str = "", voice_words: list | None = None, subtitles: list[dict] | None = None,
+          offset: float = 0.0, pieces: list[tuple[float, float]] | None = None) -> Path | None:
     """The .ass for one short, or None when there is nothing to show. `pieces` are the parts of
-    [start, end] the short keeps (menus cut out); times follow them."""
+    [start, end] the short keeps (menus cut out); times follow them. `caption` (a style) turns on the
+    voice words and the game's subtitles; `title` (a style) and a non-empty `title_text` show the title for
+    the whole short, `offset` (the teaser) included."""
     pieces = pieces or [(start, end)]
-    events = voice_events(voice_words or [], pieces, offset)
-    events += game_events(game_lines(subtitles or []), pieces, offset)
+    styles, events = [], []
+    if caption is not None:
+        styles.append(text_style("Voice", caption))
+        events += voice_events(voice_words or [], pieces, offset, caption)
+        if game_lines(subtitles or []):
+            styles.append(GAME_STYLE)
+            events += game_events(game_lines(subtitles or []), pieces, offset)
+    rows = wrap_title(title_text, title_width(title.size)) if title is not None else []
+    if rows:
+        length = offset + sum(b - a for a, b in pieces)
+        styles.append(text_style("Title", title))
+        events.append(f"Dialogue: 1,{_time(0)},{_time(length + 1)},Title,,0,0,0,,{pos(title)}{{\\q2}}" + "\\N".join(rows))
     if not events:
         return None
-    margins = {"voice_margin": 260, "game_margin": 300}     # the captions sit in the blurred bars
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(HEADER.format(**margins) + "\n".join(events) + "\n", encoding="utf-8")
+    body = HEADER.format(styles="\n".join(styles) + "\n") + "\n".join(events) + "\n"
+    path.write_text(body, encoding="utf-8")
     return path
 
 
-OVERLAYS = ("captions", "title", "none")     # what is burned into the video: shorts/overlay
-TITLE_SIZE, TITLE_WIDTH, TITLE_LINES = 64, 20, 3   # Arial Black px on the 1080 canvas; characters per line; lines
+TITLE_EM_CHARS = 1280                         # chars per line x font px, tuned so a 64 px title wraps at 20 chars
+MIN_TITLE_CHARS = 8
+TITLE_LINES = 3                               # at most this many title lines
 
 
-def overlay_of(value, captions_flag=True) -> str:
-    """The overlay choice; an unset value follows the older Captions checkbox so nobody loses theirs."""
-    value = str(value or "").strip().lower()
-    if value in OVERLAYS:
-        return value
-    return "captions" if captions_flag else "none"
+def title_width(size: int) -> int:
+    """Characters per title line for a font of `size` px: about TITLE_EM_CHARS / size (20 at the default 64 px)."""
+    return max(MIN_TITLE_CHARS, round(TITLE_EM_CHARS / max(1, size)))
 
 
-def wrap_title(title: str, width: int = TITLE_WIDTH, lines: int = TITLE_LINES) -> list[str]:
+def wrap_title(title: str, width: int = 20, lines: int = TITLE_LINES) -> list[str]:
     """The title in at most `lines` lines of about `width` characters; what does not fit ends in an ellipsis."""
     import textwrap
 
@@ -153,39 +180,6 @@ def wrap_title(title: str, width: int = TITLE_WIDTH, lines: int = TITLE_LINES) -
         rows = rows[:lines]
         rows[-1] = rows[-1][:max(1, width - 1)].rstrip() + "…"
     return rows
-
-
-def top_band(source_w: int, source_h: int, settings, mode: str) -> int:
-    """Height in canvas pixels of the blurred band above the picture (above the webcam in webcam mode)."""
-    from types import SimpleNamespace
-
-    from . import shorts
-
-    if mode == "webcam":
-        return shorts.webcam_geometry(source_w, source_h, settings)["cam_y"]
-    layout = shorts.plan(SimpleNamespace(width=source_w, height=source_h), settings)
-    return max(0, round((settings.canvas_h - layout.visible_h) / 2 + layout.offset_y))
-
-
-def title_layout(title: str, band: int) -> tuple[list[str], int, int]:
-    """(lines, font size, top margin) to centre the title in a top band `band` pixels tall, shrinking to fit."""
-    rows = wrap_title(title)
-    size = int(max(24, min(TITLE_SIZE, band * 0.85 / (max(1, len(rows)) * 1.2)))) if band > 0 else TITLE_SIZE
-    margin = max(10, round((band - len(rows) * size * 1.2) / 2)) if band > 0 else 150
-    return rows, size, margin
-
-
-def write_title(path: Path, title: str, length: float, band: int = 0) -> Path | None:
-    """The .ass that shows `title` in the top band for the whole `length`, or None for an empty title."""
-    rows, size, margin = title_layout(title, band)
-    if not rows:
-        return None
-    text = "{\\fs%d\\q2}" % size + "\\N".join(rows)
-    header = HEADER.format(voice_margin=260, game_margin=300).replace(",8,60,60,150,1", f",8,60,60,{margin},1")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    event = f"Dialogue: 0,{_time(0)},{_time(length + 1)},Title,,0,0,0,,{text}\n"
-    path.write_text(header + event, encoding="utf-8")
-    return path
 
 
 def caption_at(groups: list[list], lines: list[Line], t: float) -> tuple[list[tuple[str, bool]] | None, str | None]:

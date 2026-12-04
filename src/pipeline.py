@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import shorts, video_io
+from . import reel_elements, shorts, video_io
 
 Log = Callable[[str], None]
 Progress = Callable[[int, int], None]
@@ -387,9 +387,8 @@ def make_shorts(
     *,
     settings: shorts.Settings | None = None,
     mode: str = "bars",
-    teaser: bool = False,
-    captions: bool = True,
-    overlay: str | None = None,
+    template: reel_elements.Template | None = None,
+    edits: dict[str, reel_elements.ReelEdits] | None = None,
     words: list | None = None,
     subtitles: list | None = None,
     voice_track: int | None = None,
@@ -397,7 +396,10 @@ def make_shorts(
     progress: Progress = _ignore,
     cancel: video_io.Canceller | None = None,
 ) -> list[Path]:
-    """Render each item ({start, end, peak, best_at, menus}) as a finished short: teaser, captions, framing.
+    """Render each item ({start, end, peak, best_at, menus, title}) as a finished short: teaser, captions, title, framing.
+
+    `edits` holds each reel's own elements (teaser, caption, title and their looks), keyed
+    reel_elements.key(start, end); `template` is only for a reel with none (no template = no elements).
 
     `menus` ([start, end) seconds the analysis took out as menus) are always cut, exactly at their edges;
     nothing else is: the clip's bounds, as set in step 2, are what the short keeps. voice_track is the player's own microphone track, which the game ducks under."""
@@ -408,14 +410,13 @@ def make_shorts(
     settings = settings or shorts.Settings.load()
     info = video_io.probe(source)
     tracks = audio.track_count(source)
-    overlay = caption_files.overlay_of(overlay, captions)   # "captions", "title" (item["title"]) or "none"
-    captions = overlay == "captions"
+    fallback = template or reel_elements.Template()      # for the reels with no elements of their own
+    edits = edits or {}
     dest_dir.mkdir(parents=True, exist_ok=True)
     total = sum(i["end"] - i["start"] for i in items) or 1.0
     span = Span(progress)
     done, written = 0.0, []
     log(f"🎬 {_count(len(items), 'short')} from {source.name} · {settings.canvas_w}×{settings.canvas_h} · {mode}"
-        + (" · teaser" if teaser else "") + (" · captions" if captions else "")
         + (" · game ducked under your voice"
                                                                if voice_track is not None and tracks > 1 else ""))
     for index, item in enumerate(items, start=1):
@@ -427,21 +428,21 @@ def make_shorts(
             raise RuntimeError(f"Output would overwrite the source: {dest}")
         short = composer.Short(start, end, voice_track=voice_track)
         best, segments = plan_pieces(item)
-        if teaser:
-            short.teaser_at = best
+        reel_edits = edits.get(reel_elements.key(start, end))
+        template = reel_elements.reel_template(reel_edits, fallback)
+        if template.teaser:
+            short.teaser_span = reel_elements.teaser_span(start, end, best, reel_edits)
+            short.fade_s = reel_elements.teaser_fade(reel_edits)
         if segments != [(start, end)]:
             short.segments = segments
         menu_cut = (end - start) - sum(b - a for a, b in segments)
         log(f"   🎞️  {index}/{len(items)} · {clock(start)} → {clock(end)} ({end - start:.0f}s"
             + (f", {menu_cut:.0f}s of menu cut" if menu_cut >= 1 else "") + ")")
-        if captions:
-            ass = config.DATA_DIR / "captions" / f"{dest.stem}.ass"
-            short.captions = caption_files.write(ass, start, end, voice_words=words, subtitles=subtitles,
-                                                 offset=short.teaser, pieces=short.pieces)
-        elif overlay == "title" and item.get("title"):
-            ass = config.DATA_DIR / "captions" / f"{dest.stem}.title.ass"
-            band = caption_files.top_band(info.width, info.height, settings, mode)
-            short.captions = caption_files.write_title(ass, item["title"], short.length, band)
+        title = (reel_edits.title if reel_edits and reel_edits.title is not None else item.get("title")) or ""
+        short.captions = caption_files.write(
+            config.DATA_DIR / "captions" / f"{dest.stem}.ass", start, end, caption=template.caption,
+            title=template.title, title_text=title, voice_words=words, subtitles=subtitles,
+            offset=short.teaser, pieces=short.pieces)
         composer.render(source, dest, short, settings, info, mode=mode, audio_tracks=min(tracks, 4),
                         progress=share.counting(), cancel=cancel)
         share.done()
@@ -466,16 +467,11 @@ def plan_pieces(item: dict) -> tuple[float, list[tuple[float, float]]]:
     return _onto(best, gameplay), gameplay
 
 
-def reel_pieces(item: dict, teaser: bool) -> list[tuple[float, float]]:
-    """The recording's seconds a short plays, in order: the teaser (when on), then the clip minus its
-    menus -- what composer.render cuts, so the step 4 player can play the same thing."""
-    from . import composer
-
-    best, segments = plan_pieces(item)
-    if not teaser:
-        return segments
-    at = max(0.0, best - composer.TEASER_S / 2)
-    return [(at, at + composer.TEASER_S)] + segments
+def reel_pieces(item: dict, teaser: tuple[float, float] | None) -> list[tuple[float, float]]:
+    """The recording's seconds a short plays, in order: the teaser span (when given), then the clip minus
+    its menus -- what composer.render cuts, so the step 4 player can play the same thing."""
+    segments = plan_pieces(item)[1]
+    return segments if teaser is None else [teaser] + segments
 
 
 def _onto(t: float, pieces: list[tuple[float, float]]) -> float:

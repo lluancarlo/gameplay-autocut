@@ -11,25 +11,26 @@ import dataclasses
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QEvent, QObject, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QObject, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QHeaderView, QSizePolicy, QSlider, QSpinBox, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QAbstractItemView, QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QScrollArea, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QHeaderView, QSizePolicy, QSlider, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import games, pipeline, shorts, video_io
-from .captions import overlay_of
-from .gui import APP_NAME, Worker, ZoomBar, default_output, default_source, same, settings_file
+from . import games, pipeline, reel_elements, shorts, video_io
+from .reel_elements import overlay_of
+from .gui import APP_NAME, Worker, default_output, default_source, same, settings_file
 from .moments import Analysis, clock, find_moments
 from .moments.audio import track_count
 from .moments.labels import ICONS, UNLABELLED
 from .moments.timeline import subtract
 from .reel_player import Reel, ReelPlayer
+from .reels_panel import ReelsPanel, dragged_span, game_webcam, parse_rect
 from .timeline_view import TimelineView
 from .timeline_view import clock as _clock
 
@@ -72,6 +73,17 @@ def _plain(text: str) -> str:
     return " ".join("".join(c for c in text if ord(c) < 0x2600 and c not in "️‍").split())
 
 
+def _typed_title(clip, edits: dict) -> str:
+    """The Title text the user typed for this cut in tab 4, or ""."""
+    typed = edits.get(reel_elements.key(clip[0], clip[1]))
+    return (typed.title or "") if typed else ""
+
+
+def upload_title(clip, edits: dict) -> str:
+    """The title a reel is uploaded with: what was typed in tab 4, else the AI's, else its label."""
+    return _typed_title(clip, edits) or (clip[4] or {}).get("title") or clip[3]
+
+
 def _elastic(label: QLabel) -> QLabel:
     """Long paths in a label must not set the window's minimum width."""
     label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -89,7 +101,7 @@ class Prefs:
     and the app is back to new.
     """
 
-    GROUPS = ("app", "framing", "youtube", "shorts", "short", "moments")  # the last two are older builds' groups
+    GROUPS = ("app", "framing", "youtube", "shorts", "short", "moments", "reels")  # the last two are older builds' groups
 
     def __init__(self) -> None:
         self.settings = QSettings(str(settings_file()), QSettings.Format.IniFormat)
@@ -113,6 +125,7 @@ class Prefs:
         self.register("shorts/teaser", False, _flag)
         # captions / title / none; an older build's Captions checkbox (shorts/captions) is read as the first or last
         self.register("shorts/overlay", "captions", lambda v: overlay_of(v, _flag(v)), legacy="shorts/captions")
+        self.register("reels/templates", "")     # JSON, one template per game (reel_elements): only the start of a reel with none of its own
 
     def register(self, key: str, default, cast=str, legacy: str | None = None) -> None:
         self.defaults[key] = default
@@ -139,98 +152,6 @@ class Prefs:
         self.settings.sync()
         if not self.settings.allKeys():
             settings_file().unlink(missing_ok=True)
-
-
-def rect_text(rect) -> str:
-    return "" if rect is None else ",".join(f"{v:.4f}" for v in rect)
-
-
-def parse_rect(text) -> tuple[float, float, float, float] | None:
-    try:
-        x, y, w, h = (float(v) for v in str(text).split(","))
-    except ValueError:
-        return None
-    return (x, y, w, h) if w > 0 and h > 0 else None
-
-
-def game_webcam(game_id: str | None):
-    try:
-        return getattr(games.get(game_id), "webcam", None)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-class RectSelector(QLabel):
-    """One preview frame with a rectangle the user drags (inside) or resizes (bottom-right handle)."""
-
-    changed = Signal()
-
-    def __init__(self, pixmap: QPixmap, rect=None) -> None:
-        super().__init__()
-        self.setPixmap(pixmap.scaledToWidth(360, Qt.TransformationMode.SmoothTransformation))
-        self.setFixedSize(self.pixmap().size())
-        self.rect_n = rect or (0.7, 0.0, 0.3, 0.3)       # normalized x, y, w, h
-        self._drag = None
-
-    def _px(self) -> QRectF:
-        x, y, w, h = self.rect_n
-        return QRectF(x * self.width(), y * self.height(), w * self.width(), h * self.height())
-
-    def set_rect(self, rect) -> None:
-        self.rect_n = rect
-        self.update()
-        self.changed.emit()
-
-    def _set_px(self, r: QRectF) -> None:
-        w, h = max(r.width(), 12.0), max(r.height(), 12.0)
-        x = min(max(r.x(), 0.0), self.width() - w)
-        y = min(max(r.y(), 0.0), self.height() - h)
-        self.set_rect((x / self.width(), y / self.height(), w / self.width(), h / self.height()))
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setPen(QPen(QColor("#ffcc00"), 2))
-        r = self._px()
-        painter.drawRect(r)
-        painter.fillRect(QRectF(r.right() - 8, r.bottom() - 8, 8, 8), QColor("#ffcc00"))
-
-    def mousePressEvent(self, event) -> None:
-        pos, r = event.position(), self._px()
-        if QRectF(r.right() - 14, r.bottom() - 14, 14, 14).contains(pos):
-            self._drag = ("size", pos, r)
-        elif r.contains(pos):
-            self._drag = ("move", pos, r)
-
-    def mouseMoveEvent(self, event) -> None:
-        if self._drag is None:
-            return
-        kind, start, r = self._drag
-        d = event.position() - start
-        if kind == "move":
-            self._set_px(QRectF(r.x() + d.x(), r.y() + d.y(), r.width(), r.height()))
-        else:
-            self._set_px(QRectF(r.x(), r.y(), r.width() + d.x(), r.height() + d.y()))
-
-    def mouseReleaseEvent(self, event) -> None:
-        self._drag = None
-
-
-def grab_frame(path) -> QPixmap | None:
-    """One frame from the middle of the video, or None."""
-    try:
-        import cv2
-        cap = cv2.VideoCapture(str(path))
-        cap.set(cv2.CAP_PROP_POS_FRAMES, cap.get(cv2.CAP_PROP_FRAME_COUNT) / 2)
-        ok, frame = cap.read()
-        cap.release()
-        if not ok:
-            return None
-        h, w = frame.shape[:2]
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        return QPixmap.fromImage(QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy())
-    except Exception:  # noqa: BLE001
-        return None
 
 
 class Framing:
@@ -1712,115 +1633,6 @@ class SelectTab(Step):
 # --------------------------------------------------------------------------- 4. make shorts
 
 
-class FramingDialog(QDialog):
-    """Zoom, position, background and blur. Every change re-renders the preview beside it."""
-
-    changed = Signal()
-
-    def __init__(self, parent: QWidget, prefs: Prefs, source=None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Adjust framing")
-        self.prefs = prefs
-        self._before = {k: prefs.get(k) for k in ("framing/zoom", "framing/offset_y", "framing/opacity", "framing/blur",
-                                                  "framing/mode", "framing/cam_rect", "framing/game_rect")}
-        form = QFormLayout(self)
-        self.mode = QComboBox()
-        self.mode.addItem("Blurred bars", "bars")
-        self.mode.addItem("Webcam + gameplay", "webcam")
-        self.mode.setItemData(0, "The whole picture, centred, with blurred bars above and below",
-                              Qt.ItemDataRole.ToolTipRole)
-        self.mode.setItemData(1, "Webcam on top, gameplay below; drag the yellow box over the webcam",
-                              Qt.ItemDataRole.ToolTipRole)
-        self.mode.setToolTip("The preview follows every change")
-        self.mode.setCurrentIndex(max(0, self.mode.findData(prefs.get("framing/mode"))))
-        self.mode.currentIndexChanged.connect(self._apply)
-        form.addRow("Mode", self.mode)
-        self.zoom = ZoomBar(low=0.05, high=2.0, value=prefs.get("framing/zoom"), step=0.05)
-        self.zoom.setToolTip("1.0 fills the portrait frame and crops the sides; 0.5 leaves a blurred bar above and below.")
-        form.addRow("Zoom", self.zoom)
-        self.offset = QSpinBox()
-        self.offset.setRange(-1920, 1920)
-        self.offset.setSingleStep(10)
-        self.offset.setSuffix(" px")
-        self.offset.setValue(prefs.get("framing/offset_y"))
-        self.offset.setToolTip("Move the clip up (negative) or down (positive).")
-        form.addRow("Vertical position", self.offset)
-        self.opacity = QDoubleSpinBox()
-        self.opacity.setRange(0.0, 1.0)
-        self.opacity.setSingleStep(0.05)
-        self.opacity.setValue(prefs.get("framing/opacity"))
-        self.opacity.setToolTip("Brightness of the blurred fill above and below, 0 (black) to 1.")
-        form.addRow("Background", self.opacity)
-        self.blur = QDoubleSpinBox()
-        self.blur.setRange(0.0, 64.0)
-        self.blur.setSingleStep(1.0)
-        self.blur.setDecimals(1)
-        self.blur.setValue(prefs.get("framing/blur"))
-        form.addRow("Blur", self.blur)
-        for widget in (self.zoom, self.offset, self.opacity, self.blur):
-            widget.valueChanged.connect(self._apply)
-        self.selector = None
-        frame = grab_frame(source) if source else None
-        if frame is not None:
-            start = parse_rect(prefs.get("framing/cam_rect")) or game_webcam(prefs.get("app/game"))
-            self.selector = RectSelector(frame, start)
-            self.selector.changed.connect(self._apply)
-            self.reset_cam = QPushButton("Reset to game default")
-            self.reset_cam.clicked.connect(self._reset_cam)
-            form.addRow("Webcam", self.selector)
-            form.addRow("", self.reset_cam)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        defaults = buttons.addButton("Defaults", QDialogButtonBox.ButtonRole.ResetRole)
-        defaults.clicked.connect(self._defaults)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
-        self.setMinimumWidth(420)
-
-    def _apply(self, *_ignored) -> None:
-        self.prefs.set("framing/mode", self.mode.currentData())
-        mode = self.mode.currentData()
-        for widget in (self.zoom, self.offset):
-            widget.setEnabled(mode == "bars")
-        for widget in (self.opacity, self.blur):
-            widget.setEnabled(mode in ("bars", "webcam"))
-        if self.selector is not None:
-            self.selector.setEnabled(mode == "webcam")
-            self.reset_cam.setEnabled(mode == "webcam")
-            if mode == "webcam":
-                self.prefs.set("framing/cam_rect", rect_text(self.selector.rect_n))
-        self.prefs.set("framing/zoom", self.zoom.value())
-        self.prefs.set("framing/offset_y", self.offset.value())
-        self.prefs.set("framing/opacity", round(self.opacity.value(), 2))
-        self.prefs.set("framing/blur", round(self.blur.value(), 1))
-        self.changed.emit()
-
-    def _reset_cam(self) -> None:
-        self.prefs.set("framing/cam_rect", "")
-        self.selector.set_rect(game_webcam(self.prefs.get("app/game")) or (0.7, 0.0, 0.3, 0.3))
-        self.prefs.set("framing/cam_rect", "")
-
-    def _defaults(self) -> None:
-        self.prefs.set("framing/cam_rect", "")
-        self.prefs.set("framing/game_rect", "")
-        if self.selector is not None:
-            self.selector.rect_n = game_webcam(self.prefs.get("app/game")) or (0.7, 0.0, 0.3, 0.3)
-        d = Framing.defaults()
-        for widget, value in ((self.zoom, d.zoom), (self.offset, d.offset_y), (self.opacity, d.opacity),
-                              (self.blur, d.blur_sigma)):
-            widget.blockSignals(True)
-            widget.setValue(value)
-            widget.blockSignals(False)
-        self.mode.setCurrentIndex(0)
-        self._apply()
-
-    def reject(self) -> None:
-        for key, value in self._before.items():
-            self.prefs.set(key, value)
-        self.changed.emit()
-        super().reject()
-
-
 class ShortsStep(Step):
     """Tab 4: watch each reel as it will come out, set framing and options, render; then watch the files."""
 
@@ -1835,6 +1647,7 @@ class ShortsStep(Step):
         self.clips: list[tuple[float, float, float, str, dict]] = []
         self.rendered: dict[tuple[float, float], Path] = {}   # a cut -> its reel, rendered in this session
         self.fps = 30.0
+        self._drag_span: tuple[float, float] | None = None       # the teaser when the bar drag began
         self._rendering: list[int] = []                         # rows the running render makes
         self.render_runner = JobRunner(self)
         self.render_runner.message.connect(self._message)
@@ -1874,37 +1687,26 @@ class ShortsStep(Step):
                                   '"Rendered reel" under the player.')
         self.clip_list.currentRowChanged.connect(self._row_changed)
         right.addWidget(self.clip_list, 1)
-        options = QHBoxLayout()
-        self.adjust_button = QPushButton("Framing…")
-        self.adjust_button.setToolTip("Zoom, position, background and blur")
-        self.adjust_button.clicked.connect(self._adjust)
-        options.addWidget(self.adjust_button)
-        self.teaser_box = QCheckBox("Teaser")
-        self.teaser_box.setToolTip("Open with 1.5 s of the best moment (yellow on the player's bar), then the clip "
-                                   "from its start: the first 2-3 seconds decide whether people keep watching.")
-        self.teaser_box.setChecked(bool(prefs.get("shorts/teaser")))
-        self.teaser_box.toggled.connect(self._teaser_toggled)
-        options.addWidget(self.teaser_box)
-        options.addWidget(QLabel("Text on video"))
-        self.overlay_combo = QComboBox()
-        self.overlay_combo.setToolTip("Captions: your voice big at the bottom, the word being said in yellow, the "
-                                      "game's dialogue at the top. Title: the reel's title in the top band, the "
-                                      "one that is uploaded. Shown in the preview too.")
-        for value, text in (("captions", "Captions"), ("title", "Title"), ("none", "None")):
-            self.overlay_combo.addItem(text, value)
-        self.overlay_combo.setCurrentIndex(max(0, self.overlay_combo.findData(prefs.get("shorts/overlay"))))
-        self.overlay_combo.currentIndexChanged.connect(self._overlay_changed)
-        options.addWidget(self.overlay_combo)
-        options.addStretch(1)
-        right.addLayout(options)
-        self.framing_label = _elastic(QLabel())
-        right.addWidget(self.framing_label)
+        self.panel = ReelsPanel(prefs)
+        self.panel.framing_changed.connect(self._framing_changed)
+        self.panel.template_changed.connect(self._show_overlay)
+        self.panel.reel_changed.connect(self._reel_changed)
+        self.panel.pick_requested.connect(lambda: self.panel.pick_at(self.player.file_position()))
+        self.player.bar.teaser_drag_begin.connect(self._drag_begin)
+        self.player.bar.teaser_dragged.connect(self._dragged)
+        self.player.bar.teaser_drag_end.connect(self._drag_end)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(self.panel)
+        right.addWidget(scroll, 4)
         # the folder is chosen in File > Settings; these two live there (no parent until the dialog takes them)
         self.dest_edit = QLineEdit(str(prefs.get("app/dest")))
         self.dest_edit.editingFinished.connect(lambda: prefs.set("app/dest", self.dest_edit.text().strip()))
         self.browse_button = QPushButton("Browse…")
         self.browse_button.clicked.connect(self._browse_dest)
         self.dest_label = _elastic(QLabel())
+        self.dest_label.setWordWrap(True)
         self.dest_label.setToolTip("Change it in File → Settings")
         self.dest_edit.textChanged.connect(self._show_dest)
         self._show_dest()
@@ -1968,10 +1770,12 @@ class ShortsStep(Step):
         self.status.setText("")
         self.go_button.setText(f"Generate {len(clips)} reel{'s' if len(clips) != 1 else ''}")
         self._set_mode("ready")
-        self._show_framing()
+        self.panel.cuts = [(c[0], c[1]) for c in clips]
+        self.panel.set_recording(analysis.path)
         if clips:
             self._show_row(self.clip_list.currentRow(), play=False)
         else:
+            self.panel.set_reel(None)
             self.player.clear("No reels selected (tab 3)")
 
     def _kept(self, start: float, end: float) -> float:
@@ -1991,7 +1795,7 @@ class ShortsStep(Step):
     def _item(self, row: int) -> dict:
         start, end, peak, _label, ai = self.clips[row]
         return {"start": start, "end": end, "peak": peak, "best_at": (ai or {}).get("best_at"),
-                "menus": self.analysis.menus, "title": (ai or {}).get("title") or _label}
+                "menus": self.analysis.menus, "title": (ai or {}).get("title") or ""}
 
     def _set_mode(self, mode: str) -> None:
         """ready -> rendering -> done. Each mode shows only the buttons that make sense in it."""
@@ -2003,15 +1807,10 @@ class ShortsStep(Step):
         self.cancel_button.setEnabled(not idle)
         self.open_button.setVisible(mode == "done")
         self.new_button.setVisible(mode == "done")
-        for widget in (self.adjust_button, self.teaser_box, self.overlay_combo, self.dest_edit, self.browse_button):
+        for widget in (self.panel, self.dest_edit, self.browse_button):
             widget.setEnabled(idle)
         self._update_view_buttons()
         self.mode_changed.emit(mode)
-
-    def _show_framing(self) -> None:
-        self.framing_label.setText(
-            f"Framing: zoom {self.prefs.get('framing/zoom'):g} · position {self.prefs.get('framing/offset_y')} px · "
-            f"background {self.prefs.get('framing/opacity'):.0%} · blur {self.prefs.get('framing/blur'):g}")
 
     # -- the player
 
@@ -2034,6 +1833,7 @@ class ShortsStep(Step):
         cut = self._cut(row)
         if self.analysis is None or cut is None:
             return
+        self.panel.set_reel(self._item(row))
         self._update_view_buttons()
         if self.file_button.isChecked():
             self.player.show_file(self.rendered[cut], self.fps, play=play)
@@ -2044,43 +1844,50 @@ class ShortsStep(Step):
             self.player.clear(f"Framing not valid:\n{error}")
             return
         mode = self.prefs.get("framing/mode")
-        teaser = self.teaser_box.isChecked()
-        reel = Reel(pipeline.reel_pieces(self._item(row), teaser), teaser)
+        span = self.panel.teaser_span()
+        item = self._item(row)
+        reel = Reel(pipeline.reel_pieces(item, span), span is not None)
         self.player.show_preview(self.analysis.path, reel, settings, mode, self.fps, play=play)
-        self._show_overlay(row)
+        self._show_overlay()
 
-    def _show_overlay(self, row: int) -> None:
-        if self.analysis is None or not 0 <= row < len(self.clips):
+    def _show_overlay(self) -> None:
+        if self.analysis is not None and self.panel.item is not None:
+            self.player.set_template(self.panel.template, self.panel.title_text(),
+                                     self.analysis.player_words, self.analysis.subtitles)
+
+    def _reel_changed(self) -> None:
+        """The teaser was added, removed or moved: the preview plays the new pieces, from the teaser."""
+        if self.file_button.isChecked():
             return
-        self.player.set_overlay(self.overlay_combo.currentData(), self._item(row)["title"],
-                                self.analysis.player_words, self.analysis.subtitles)
+        self._show_row(self.clip_list.currentRow(), play=self.player.playing())
+        if self.panel.teaser_span() is not None:
+            self.player.seek(0.0)
 
-    def _overlay_changed(self, _index: int) -> None:
-        self.prefs.set("shorts/overlay", self.overlay_combo.currentData())
-        self._show_overlay(self.clip_list.currentRow())
+    def _drag_begin(self) -> None:
+        self._drag_span = self.panel.teaser_span()
 
-    def _teaser_toggled(self, on: bool) -> None:
-        self.prefs.set("shorts/teaser", on)
-        if not self.file_button.isChecked():
-            self._show_row(self.clip_list.currentRow(), play=self.player.playing())
+    def _dragged(self, kind: str, delta: float) -> None:
+        item = self.panel.item
+        if self._drag_span is not None and item is not None:
+            self.panel.set_span(dragged_span(kind, self._drag_span, delta, (item["start"], item["end"])), final=False)
+            if self.player.bar.reel is not None:       # the bar follows at once; the player reloads on release
+                self.player.bar.reel.pieces[0] = self.panel.teaser_span()
+                self.player.bar.update()
 
-    def _adjust(self) -> None:
+    def _drag_end(self) -> None:
+        span = self.panel.teaser_span()
+        if span is not None and span != self._drag_span:
+            self.panel.set_span(span)
+
+    def _framing_changed(self) -> None:
         if self.file_button.isChecked():         # framing is seen on the preview, not on a finished file
             self.preview_button.setChecked(True)
             self._show_row(self.clip_list.currentRow(), play=self.player.playing())
-        dialog = FramingDialog(self, self.prefs, self.analysis.path if self.analysis else None)
-        dialog.changed.connect(self._framing_changed)
-        dialog.exec()
-        self._framing_changed()
-
-    def _framing_changed(self) -> None:
-        self._show_framing()
         try:
             settings = Framing.from_prefs(self.prefs)
-        except Exception:  # noqa: BLE001 -- the dialog's own limits keep this rare; the render reports it
+        except Exception:  # noqa: BLE001 -- the panel's own limits keep this rare; the render reports it
             return
-        mode = self.prefs.get("framing/mode")
-        self.player.set_framing(settings, mode)
+        self.player.set_framing(settings, self.prefs.get("framing/mode"))
 
     def leave(self) -> None:
         self.player.pause()
@@ -2106,7 +1913,7 @@ class ShortsStep(Step):
         source, dest = self.analysis.path, self._dest()
         items = [self._item(r) for r in rows]
         words, subtitles = self.analysis.player_words, self.analysis.subtitles
-        mode, teaser, burn = self.prefs.get("framing/mode"), self.teaser_box.isChecked(), self.overlay_combo.currentData()
+        mode, template, edits = self.prefs.get("framing/mode"), self.panel.legacy, self.panel.edits
         voice_info = self.analysis.voice or {}
         voice_track = voice_info.get("track") if voice_info.get("mode") == "track" else None
         self.prefs.set("app/dest", str(dest))
@@ -2126,8 +1933,8 @@ class ShortsStep(Step):
         self._set_mode("rendering")
 
         def job(log, progress):
-            return pipeline.make_shorts(source, items, dest, settings=settings, mode=mode, teaser=teaser,
-                                        overlay=burn, words=words, subtitles=subtitles,
+            return pipeline.make_shorts(source, items, dest, settings=settings, mode=mode, template=template,
+                                        edits=edits, words=words, subtitles=subtitles,
                                         voice_track=voice_track, log=log, progress=progress, cancel=cancel)
 
         self.render_runner.start(job, cancel, self._rendered, self._render_failed, self._render_cancelled)
@@ -2145,7 +1952,7 @@ class ShortsStep(Step):
         for row, path in zip(self._rendering, written):
             self.rendered[self._cut(row)] = path
             self._label_row(row)
-        self._write_titles()
+        self._write_titles(self.panel.edits)
         learned = self._record_picks(self._rendering[:len(written)])
         self.bar.setValue(self.bar.maximum())
         self.status.setText(f"✅ {len(written)} reel{'s' if len(written) != 1 else ''} saved")
@@ -2171,16 +1978,18 @@ class ShortsStep(Step):
         except Exception:  # noqa: BLE001 -- a labelling problem must never spoil a finished render
             return None
 
-    def _write_titles(self) -> None:
+    def _write_titles(self, edits: dict | None = None) -> None:
         """Titles and descriptions beside the shorts, ready to paste when posting: every reel rendered."""
-        made = [(self.rendered[c[:2]], c[4] or {}) for c in self.clips if c[:2] in self.rendered]
+        edits = edits or {}
+        made = [(self.rendered[c[:2]], c[4] or {}, upload_title(c, edits) if (c[4] or {}).get("title") or _typed_title(c, edits) else "")
+                for c in self.clips if c[:2] in self.rendered]
         if self.analysis is None or not made:
             return
         lines = []
-        for path, ai in made:
+        for path, ai, title in made:
             lines.append(path.name)
-            if ai.get("title"):
-                lines.append(f"  Title: {ai['title']}")
+            if title:
+                lines.append(f"  Title: {title}")
             if ai.get("description"):
                 lines.append(f"  Description: {ai['description']}")
             lines.append("")
@@ -2192,10 +2001,11 @@ class ShortsStep(Step):
         # The same, as the manifest tab 5 uploads from.
         from . import youtube
 
-        rendered = [(self.rendered[c[:2]], c[0], c[1], (c[4] or {}).get("title") or c[3],
-                     (c[4] or {}).get("description", "")) for c in self.clips if c[:2] in self.rendered]
+        rendered = [(self.rendered[c[:2]], c[0], c[1], upload_title(c, edits), (c[4] or {}).get("description", ""))
+                    for c in self.clips if c[:2] in self.rendered]
+        typed = {self.rendered[c[:2]].name for c in self.clips if c[:2] in self.rendered and _typed_title(c, edits)}
         try:   # in the folder of the latest render: the one manifest() hands tab 5
-            youtube.record_render(made[-1][0].parent, self.analysis.path, self.analysis.game, rendered)
+            youtube.record_render(made[-1][0].parent, self.analysis.path, self.analysis.game, rendered, retitled=typed)
         except OSError:
             pass
 

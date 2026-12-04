@@ -275,11 +275,12 @@ def manifest_path(folder: Path, source: Path) -> Path:
 
 
 def record_render(folder: Path, source: Path, game: str,
-                  made: list[tuple[Path, float, float, str, str]]) -> Path:
+                  made: list[tuple[Path, float, float, str, str]], retitled: set[str] = frozenset()) -> Path:
     """Tab 4 rendered these (file, start, end, title, description): add them to the recording's manifest.
 
     A file already listed keeps its edited title, description, date and upload; only its cut is
-    refreshed. Shorts listed before and not rendered now stay, in recording order.
+    refreshed -- except the title of a file named in `retitled` (its Title text was typed in tab 4: the
+    newer word). Shorts listed before and not rendered now stay, in recording order.
     """
     folder = Path(folder)
     path = manifest_path(folder, source)
@@ -295,6 +296,8 @@ def record_render(folder: Path, source: Path, game: str,
             manifest.shorts.append(short)
             listed[file.name] = short
         short.start, short.end = round(start, 2), round(end, 2)
+        if file.name in retitled:
+            short.title = title
     manifest.shorts.sort(key=lambda s: (s.start is None, s.start or 0.0))
     manifest.save()
     return path

@@ -127,3 +127,28 @@ def test_record_render_called_directly_and_the_old_titles_txt_opens_as_a_manifes
     assert [(s.file, s.title, s.description) for s in loaded.shorts] == [("x.mp4", "Old one", "From before")]
     (tmp_path / "session_titles.txt").write_text("other.mp4\n", encoding="utf-8")
     assert [s.file for s in youtube.Manifest.load(tmp_path / "session_titles.txt").shorts] == ["clip1.mp4"]
+
+
+def test_a_title_typed_in_tab4_is_the_upload_title(tmp_path):
+    from src import reel_elements
+    from src.steps import upload_title
+
+    step, out = _step(tmp_path, CLIPS[:2], ["a.mp4", "b.mp4"])
+    edits = {reel_elements.key(*CLIPS[0][:2]): reel_elements.ReelEdits(title="My own title")}
+    assert upload_title(CLIPS[0], edits) == "My own title"
+    ShortsStep._write_titles(step, edits)
+    path = youtube.manifest_path(out, step.analysis.path)
+    titles = {s.file: s.title for s in youtube.Manifest.load(path).shorts}
+    assert titles["a.mp4"] == "My own title" and titles["b.mp4"] == "chase"
+    assert "Title: My own title" in (out / "stream 2026_titles.txt").read_text(encoding="utf-8")
+
+    edits[reel_elements.key(*CLIPS[0][:2])].title = "Typed again"      # a later render takes the newer word
+    ShortsStep._write_titles(step, edits)
+    assert {s.file: s.title for s in youtube.Manifest.load(path).shorts}["a.mp4"] == "Typed again"
+
+
+def test_without_a_typed_title_the_ai_title_or_label_is_used(tmp_path):
+    from src.steps import upload_title
+
+    assert upload_title(CLIPS[0], {}) == CLIPS[0][4]["title"]
+    assert upload_title(CLIPS[1], {}) == "chase"

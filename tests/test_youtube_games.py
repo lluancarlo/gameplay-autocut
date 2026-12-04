@@ -1,4 +1,4 @@
-"""Tab 5's post template (tags, title prefix, description footer) is kept per game."""
+﻿"""Tab 5's post template (tags, title prefix, description footer) is kept per game."""
 
 import os
 
@@ -80,3 +80,16 @@ def test_old_global_prefs_move_into_the_gta6_slot(app, ini):
     assert saved.value("youtube/gta6/prefix") == "[MINE]" and saved.value("youtube/prefix") is None
     tab.set_game("wardogs")
     assert tab.prefix_edit.text() == ""      # not inherited
+
+
+def test_the_schedule_starts_today_and_the_calendar_opens_on_this_month(app, ini):
+    from PySide6.QtCore import QDate
+
+    _prefs, tab = _tab()
+    today = QDate.currentDate()
+    assert tab.first_edit.date() == today and tab._first_free_day() == today
+    calendar = tab.when_edit.calendarWidget()
+    calendar.parentWidget().show()                    # the popup opens: a short with no date holds the January 2000 marker
+    assert (calendar.yearShown(), calendar.monthShown()) == (today.year(), today.month())
+
+

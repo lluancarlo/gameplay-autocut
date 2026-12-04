@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from src import captions, composer, shorts
+from src.reel_elements import CAPTION_DEFAULT
 from src.moments import engine, visual
 from src.moments.speech import Word, _matches
 
@@ -31,13 +32,13 @@ def test_caption_chunks_break_on_pauses_and_size():
 
 def test_voice_captions_highlight_each_word(tmp_path):
     ws = words("olha isso", start=101)
-    path = captions.write(tmp_path / "a.ass", 100, 120, voice_words=ws, offset=1.5)
+    path = captions.write(tmp_path / "a.ass", 100, 120, caption=CAPTION_DEFAULT, voice_words=ws, offset=1.5)
     text = path.read_text(encoding="utf-8")
     assert text.count("Style: Voice") == 1
     events = [l for l in text.splitlines() if l.startswith("Dialogue")]
     assert len(events) == 2
     assert "0:00:02.50" in events[0]                     # 101 - 100 + 1.5 teaser
-    assert captions.YELLOW + "OLHA" in events[0] and captions.YELLOW + "ISSO" in events[1]
+    assert "{\\c&H00FFFF&}OLHA" in events[0] and "{\\c&HFFFFFF&}ISSO" not in events[0] and "ISSO" in events[1]
 
 
 def test_game_subtitles_merge_and_clip():
@@ -58,8 +59,8 @@ def test_filter_arg_escapes_windows_paths(tmp_path):
 
 
 def test_teaser_fades_into_the_main_video():
-    short = composer.Short(10, 30, teaser_at=20)
-    assert composer.boundary_fades(short, 0, composer.TEASER_S) == (0.0, pytest.approx(0.4))
+    short = composer.Short(10, 30, teaser_span=(19.25, 20.75))
+    assert composer.boundary_fades(short, 0, short.teaser) == (0.0, pytest.approx(0.4))
     assert composer.boundary_fades(short, 1, 20) == (pytest.approx(0.4), 0.0)
     assert composer.boundary_fades(short, 2, 5) == (0.0, 0.0)
     assert composer.boundary_fades(composer.Short(10, 30), 0, 20) == (0.0, 0.0)      # no teaser, no fade
@@ -68,8 +69,8 @@ def test_teaser_fades_into_the_main_video():
 
 
 def test_teaser_adds_length():
-    short = composer.Short(10, 30, teaser_at=20)
-    assert short.length == 20 + composer.TEASER_S
+    short = composer.Short(10, 30, teaser_span=(18.0, 21.0))
+    assert short.length == 23
     assert composer.Short(10, 30).length == 20
 
 
@@ -103,7 +104,7 @@ def test_snap_to_scene_cuts():
 
 def test_captions_follow_the_cuts(tmp_path):
     ws = [Word(14.0, 14.4, "depois", "pt")]
-    path = captions.write(tmp_path / "c.ass", 0, 20, voice_words=ws, pieces=[(0, 5), (12, 20)])
+    path = captions.write(tmp_path / "c.ass", 0, 20, caption=CAPTION_DEFAULT, voice_words=ws, pieces=[(0, 5), (12, 20)])
     line = next(l for l in path.read_text(encoding="utf-8").splitlines() if l.startswith("Dialogue"))
     assert line.startswith("Dialogue: 0,0:00:07.00")            # 5 s kept, then 2 s into the second piece
 
@@ -135,3 +136,50 @@ def test_reel_audio_is_stamped_continuously(tmp_path):
         capture_output=True, text=True, check=True).stdout.splitlines() if r and not r.startswith("#")]
     pts = [int(r[2]) for r in rows]
     assert all(b - a == 1024 for a, b in zip(pts, pts[1:])), "audio packets must follow each other 1024 samples apart"
+
+
+def _render_with(monkeypatch, tmp_path, run):
+    from pathlib import Path
+
+    from src import video_io
+    monkeypatch.setattr(video_io, "_encoder", lambda: ("libx264", []))
+    monkeypatch.setattr(video_io, "ffmpeg_exe", lambda: "ffmpeg")
+    monkeypatch.setattr(video_io, "_run", run)
+    info = video_io.VideoInfo(Path("x.mp4"), 1920, 1080, 30, 60)
+    dest = tmp_path / "reel.mp4"
+    dest.write_bytes(b"old reel")
+    return dest, lambda: composer.render(Path("x.mp4"), dest, composer.Short(0, 10), shorts.Settings.load(), info,
+                                         audio_tracks=0)
+
+
+def test_render_goes_to_a_part_file_and_replaces_the_reel_only_on_success(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    def run(args, cancel=None):
+        Path(args[-1]).write_bytes(b"new reel")
+        assert Path(args[-1]).name == "reel.part.mp4"
+
+    dest, go = _render_with(monkeypatch, tmp_path, run)
+    go()
+    assert dest.read_bytes() == b"new reel" and not (tmp_path / "reel.part.mp4").exists()
+
+
+def test_a_cancelled_render_leaves_the_existing_reel_alone(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    def run(args, cancel=None):
+        Path(args[-1]).write_bytes(b"")           # ffmpeg had begun the file
+        raise RuntimeError("cancelled")
+
+    dest, go = _render_with(monkeypatch, tmp_path, run)
+    with pytest.raises(RuntimeError):
+        go()
+    assert dest.read_bytes() == b"old reel" and not (tmp_path / "reel.part.mp4").exists()
+
+
+def test_a_dry_cut_or_own_fade_length_at_the_teaser_boundary():
+    short = composer.Short(10, 30, teaser_span=(15.0, 16.5), fade_s=0.0)
+    assert composer.boundary_fades(short, 0, short.teaser) == (0.0, 0.0)
+    assert composer.boundary_fades(short, 1, 20) == (0.0, 0.0)
+    short.fade_s = 0.6
+    assert composer.boundary_fades(short, 0, short.teaser) == (0.0, pytest.approx(0.6))

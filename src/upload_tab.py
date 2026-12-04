@@ -13,7 +13,7 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QDate, QDateTime, Qt, QTime, QTimer, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QDate, QDateTime, QEvent, QObject, Qt, QTime, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QDateEdit, QDateTimeEdit, QFileDialog, QFormLayout, QHBoxLayout,
@@ -29,6 +29,20 @@ from .steps import JobRunner, Prefs, Step, _elastic, _flag, _primary, _title
 FIRST, FILE, TITLE, WHEN, STATUS = range(5)
 DAY_FORMAT = "ddd dd MMM yyyy"
 UNSCHEDULED = QDateTime(QDate(2000, 1, 1), QTime(0, 0))   # the date box's "no date" value
+
+
+class _OpenOnToday(QObject):
+    """A short with no date shows its calendar on this month, not on the box's "no date" January 2000."""
+
+    def __init__(self, edit: QDateTimeEdit) -> None:
+        super().__init__(edit)
+        self.edit = edit
+
+    def eventFilter(self, calendar, event) -> bool:
+        if event.type() == QEvent.Type.Show and self.edit.dateTime() == UNSCHEDULED:
+            today = QDate.currentDate()
+            calendar.setCurrentPage(today.year(), today.month())
+        return False
 
 
 def _when_text(short: youtube.Short) -> str:
@@ -162,6 +176,8 @@ class UploadTab(Step):
         self.when_edit.setMinimumDateTime(UNSCHEDULED)
         self.when_edit.setSpecialValueText("Not scheduled: press Schedule, or pick a date")
         self.when_edit.dateTimeChanged.connect(self._when_edited)
+        self._calendar_opener = _OpenOnToday(self.when_edit)
+        self.when_edit.calendarWidget().installEventFilter(self._calendar_opener)
         when_row.addWidget(self.when_edit)
         when_row.addStretch(1)
         self.locate_button = QPushButton("Locate video…")
@@ -182,6 +198,7 @@ class UploadTab(Step):
         self.first_edit = QDateEdit()
         self.first_edit.setCalendarPopup(True)
         self.first_edit.setDisplayFormat(DAY_FORMAT)
+        self.first_edit.setDate(QDate.currentDate())        # not the widget's own January 2000, even before a list opens
         plan.addWidget(self.first_edit)
         plan.addWidget(QLabel("at"))
         self.time_edit = QTimeEdit()
@@ -418,8 +435,8 @@ class UploadTab(Step):
             self.table.setCurrentCell(0, TITLE)
 
     def _first_free_day(self) -> QDate:
-        """Tomorrow, or the day after the last short scheduled (this list or any batch before it)."""
-        day = date.today() + timedelta(days=1)
+        """Today, or the day after the last short scheduled (this list or any batch before it)."""
+        day = date.today()
         last = [s.when().date() for s in (self.manifest.shorts if self.manifest else []) if s.uploaded and s.when()]
         try:
             remembered = str(self.prefs.get("youtube/last_day"))
