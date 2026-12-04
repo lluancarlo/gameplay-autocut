@@ -86,6 +86,20 @@ def match_events(lines: list[dict], lexicon: dict[str, list[str]]) -> list[dict]
     return found
 
 
+def settings(cfg: dict, game: str | None) -> dict:
+    """The OCR settings for one game: `cfg["games"][game]` overrides the defaults (the lexicon is replaced whole)."""
+    over = (cfg.get("games") or {}).get(game or "", {})
+    return {**{k: v for k, v in cfg.items() if k != "games"}, **over}
+
+
+def mask_rect(image: np.ndarray, rect) -> np.ndarray:
+    """Blank a normalised [x, y, w, h] rectangle (the webcam), so its text and chat are never read."""
+    if rect:
+        x, y, w, h = rect
+        image[int(y * H):int(np.ceil((y + h) * H)), int(x * W):int(np.ceil((x + w) * W))] = 0
+    return image
+
+
 def engine(gpu: bool = True):
     from rapidocr import RapidOCR
 
@@ -117,7 +131,7 @@ def _read(path: Path, fps: float, cancel: video_io.Canceller, out: queue.Queue) 
 
 
 def scan(path: Path, duration: float, cfg: dict, skip: np.ndarray, want: np.ndarray | None = None, *, log,
-         progress, cancel: video_io.Canceller) -> ScreenText:
+         progress, cancel: video_io.Canceller, mask: tuple | None = None) -> ScreenText:
     from .vision import gpu_available
 
     fps = float(cfg["fps"])
@@ -144,7 +158,7 @@ def scan(path: Path, duration: float, cfg: dict, skip: np.ndarray, want: np.ndar
             continue
         if want is not None and not (0 <= second < len(want) and want[second]):
             continue
-        found = reader(image)
+        found = reader(mask_rect(image.copy(), mask) if mask else image)
         for text, score, points in zip(found.txts or (), found.scores or (), found.boxes if found.boxes is not None else ()):
             if float(score) < cfg["min_score"] or len(text.strip()) < 2:
                 continue

@@ -28,6 +28,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Voice,Arial Black,76,&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,1,0,0,0,100,100,0,0,1,6,2,2,60,60,{voice_margin},1
 Style: Game,Arial,52,&H00F0F0F0,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,3,4,0,8,80,80,{game_margin},1
+Style: Title,Arial Black,64,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,0,0,1,6,2,8,60,60,150,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -116,7 +117,7 @@ def game_events(lines: list[Line], pieces: list[tuple[float, float]], offset: fl
 
 
 def write(path: Path, start: float, end: float, *, voice_words: list | None = None,
-          subtitles: list[dict] | None = None, offset: float = 0.0, follow: bool = False,
+          subtitles: list[dict] | None = None, offset: float = 0.0,
           pieces: list[tuple[float, float]] | None = None) -> Path | None:
     """The .ass for one short, or None when there is nothing to show. `pieces` are the parts of
     [start, end] the short keeps (menus cut out); times follow them."""
@@ -125,12 +126,82 @@ def write(path: Path, start: float, end: float, *, voice_words: list | None = No
     events += game_events(game_lines(subtitles or []), pieces, offset)
     if not events:
         return None
-    # With blurred bars the captions sit in the bars; following the action there are no bars,
-    # so they move closer to the edges.
-    margins = {"voice_margin": 300 if follow else 260, "game_margin": 160 if follow else 300}
+    margins = {"voice_margin": 260, "game_margin": 300}     # the captions sit in the blurred bars
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(HEADER.format(**margins) + "\n".join(events) + "\n", encoding="utf-8")
     return path
+
+
+OVERLAYS = ("captions", "title", "none")     # what is burned into the video: shorts/overlay
+TITLE_SIZE, TITLE_WIDTH, TITLE_LINES = 64, 20, 3   # Arial Black px on the 1080 canvas; characters per line; lines
+
+
+def overlay_of(value, captions_flag=True) -> str:
+    """The overlay choice; an unset value follows the older Captions checkbox so nobody loses theirs."""
+    value = str(value or "").strip().lower()
+    if value in OVERLAYS:
+        return value
+    return "captions" if captions_flag else "none"
+
+
+def wrap_title(title: str, width: int = TITLE_WIDTH, lines: int = TITLE_LINES) -> list[str]:
+    """The title in at most `lines` lines of about `width` characters; what does not fit ends in an ellipsis."""
+    import textwrap
+
+    rows = textwrap.wrap(" ".join(_clean(title).split()), width=width, break_long_words=True)
+    if len(rows) > lines:
+        rows = rows[:lines]
+        rows[-1] = rows[-1][:max(1, width - 1)].rstrip() + "…"
+    return rows
+
+
+def top_band(source_w: int, source_h: int, settings, mode: str) -> int:
+    """Height in canvas pixels of the blurred band above the picture (above the webcam in webcam mode)."""
+    from types import SimpleNamespace
+
+    from . import shorts
+
+    if mode == "webcam":
+        return shorts.webcam_geometry(source_w, source_h, settings)["cam_y"]
+    layout = shorts.plan(SimpleNamespace(width=source_w, height=source_h), settings)
+    return max(0, round((settings.canvas_h - layout.visible_h) / 2 + layout.offset_y))
+
+
+def title_layout(title: str, band: int) -> tuple[list[str], int, int]:
+    """(lines, font size, top margin) to centre the title in a top band `band` pixels tall, shrinking to fit."""
+    rows = wrap_title(title)
+    size = int(max(24, min(TITLE_SIZE, band * 0.85 / (max(1, len(rows)) * 1.2)))) if band > 0 else TITLE_SIZE
+    margin = max(10, round((band - len(rows) * size * 1.2) / 2)) if band > 0 else 150
+    return rows, size, margin
+
+
+def write_title(path: Path, title: str, length: float, band: int = 0) -> Path | None:
+    """The .ass that shows `title` in the top band for the whole `length`, or None for an empty title."""
+    rows, size, margin = title_layout(title, band)
+    if not rows:
+        return None
+    text = "{\\fs%d\\q2}" % size + "\\N".join(rows)
+    header = HEADER.format(voice_margin=260, game_margin=300).replace(",8,60,60,150,1", f",8,60,60,{margin},1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    event = f"Dialogue: 0,{_time(0)},{_time(length + 1)},Title,,0,0,0,,{text}\n"
+    path.write_text(header + event, encoding="utf-8")
+    return path
+
+
+def caption_at(groups: list[list], lines: list[Line], t: float) -> tuple[list[tuple[str, bool]] | None, str | None]:
+    """What the render shows at recording second `t`: the voice chunk as (word, is the one being said)
+    pairs, and the game's subtitle text; None for what is not there. `groups` is chunks(words)."""
+    from bisect import bisect_right
+
+    voice = None
+    i = bisect_right([g[0].start for g in groups], t) - 1
+    if i >= 0:
+        group = groups[i]
+        if t < max(group[-1].end, group[-1].start + 0.4):
+            now = max(j for j, w in enumerate(group) if w.start <= t)
+            voice = [(_clean(w.text).upper(), j == now) for j, w in enumerate(group)]
+    game = next((line.text for line in lines if line.start <= t < line.end), None)
+    return voice, game
 
 
 def filter_arg(path: Path) -> str:

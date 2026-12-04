@@ -21,6 +21,11 @@
   "description_footer": "#GTA6 #GTAVI #Shorts",
   "_description_footer_note": "Added after a blank line to every description (\"\" for none); the AI writes no hashtags. Hashtags in the description are clickable and searchable on Shorts, unlike tags; keep it to 3-5 (YouTube ignores every hashtag of a video with more than 60). Left out if the description already ends with it; the description is cut, never the footer, to stay within 5000 bytes.",
 
+  "games": {
+    "wardogs": {"tags": ["wardogs", "fps", "shooter", "gameplay", "100 players", "team17"], "title_prefix": "", "description_footer": ""}
+  },
+  "_games_note": "Tags, title prefix and description footer are kept per game. The top-level ones above are GTA 6's; other games start from their entry here, or empty. Changes made in the tab are kept in GameplayAutoCut.ini under youtube/<game>/.",
+
   "publish_time": "18:00",
   "_publish_time_note": "Local time of day each short goes public; one short per day from the first date picked in the tab."
 }

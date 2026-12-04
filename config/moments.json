@@ -4,6 +4,14 @@
                      "level": 0.3, "gap_s": 5, "lookback_s": 30, "pre_roll_s": 2},
            "scene_cut": {"threshold": 0.8, "snap_s": 1.5}},
   "_clip_note": "A clip opens where the action starts: from the peak, walk back through the run of seconds where any onset signal is >= level (pauses up to gap_s allowed, at most lookback_s), then pre_roll_s more. Shorts retain best at 15-35 s and the first 2-3 s decide whether people stay, so the lead-in is short (pre_roll_s) and max is 35. Bounds snap to a shot change within scene_cut.snap_s. max is the longest a clip may become; the end is trimmed first. A clip never opens or closes on a menu/map/pause second.",
+  "sound_density": {"window_s": 5, "threshold": 0.3, "weight": 0.0},
+  "games": {
+    "wardogs": {
+      "sound_groups": {"siren": [], "vehicle": ["Vehicle", "Motor vehicle (road)", "Car", "Engine", "Helicopter", "Aircraft"]},
+      "sound_density": {"weight": 0.3}
+    }
+  },
+  "_games_note": "Per-game overrides: sound_groups replaces only the groups it names (empty list = silent); sound_density {window_s, threshold, weight} blends the share of the last seconds with gunfire into the action curve (0 = off, GTA 6). Gunshot/machine-gun classes fire most in WarDogs; Gasp/Groan/Grunt never fired, so reaction is unchanged.",
   "peaks": {"min_gap": 20, "floor": 0.08, "full_score": 0.6},
   "smooth_sigma": 2.0,
   "agreement_bonus": 0.15,
@@ -24,9 +32,17 @@
                       "venceu a corrida", "primeiro lugar", "vitoria"],
       "failure": ["wasted", "busted", "missao fracassada", "missao falhou", "mission failed", "voce morreu",
                   "voce foi preso"]
+    },
+    "games": {
+      "wardogs": {
+        "lexicon": {
+          "achievement": ["victory", "zone captured", "zone secured", "objective complete"],
+          "failure": ["defeat", "you died", "eliminated"]
+        }
+      }
     }
   },
-  "_ocr_note": "RapidOCR (PP-OCRv6) reads one frame every 1/fps seconds, skipping menus. Big centred text is matched whole-word against the lexicon (accents and case ignored) to find failures and achievements; subtitles mark the game's own dialogue. GTA 6 (pt-BR): 'wanted' marks where a police chase starts, 'escaped' where the police lose you. Subtitles are never matched.",
+  "_ocr_note": "RapidOCR (PP-OCRv6) reads one frame every 1/fps seconds, skipping menus. Big centred text is matched whole-word against the lexicon (accents and case ignored) to find failures and achievements; subtitles mark the game's own dialogue. GTA 6 (pt-BR): 'wanted' marks where a police chase starts, 'escaped' where the police lose you. Subtitles are never matched. `games.<id>` overrides these settings for one game (WarDogs: English lexicon; the game's webcam rect from games.json is blanked before reading).",
 
   "voice": {"game_language": "en", "track_min_speech": 0.05, "min_subtitle_s": 30, "subtitle_pad_s": 1, "commentary_ratio": 0.35,
             "commentary_min_s": 60, "no_voice_reaction": 0.5},

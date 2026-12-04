@@ -1,0 +1,1017 @@
+{
+ "version": 1,
+ "recording": "wardogs-menus-01",
+ "status": "draft",
+ "annotator": "claude-draft",
+ "video": "C:/Users/luan_/Downloads/wardogs.mp4",
+ "game": "wardogs",
+ "sampling": "sparse: ffmpeg -skip_frame nokey -vf fps=1/25,scale=860:-2 (frame n is at about (n-1)*25 s, to within a keyframe interval). Not span labels: train with `tools/menu_detector.py train-sparse`.",
+ "method": "Viewed on contact sheets. menu = map overlay, scoreboard, death screen (grey/damage log/respawning), round end (X wins), deploy/loading/title/faction/report screens, black transitions. gameplay = everything with live first-person HUD, incl. building with the hammer, vehicles, red low-health vignette. Frames left out as ambiguous: full-screen inventory/vendor, radial wheels, dark or damaged-vision frames.",
+ "frames": [
+  {
+   "frame": 1,
+   "t": 0,
+   "label": "menu"
+  },
+  {
+   "frame": 2,
+   "t": 25,
+   "label": "menu"
+  },
+  {
+   "frame": 3,
+   "t": 50,
+   "label": "menu"
+  },
+  {
+   "frame": 4,
+   "t": 75,
+   "label": "menu"
+  },
+  {
+   "frame": 5,
+   "t": 100,
+   "label": "menu"
+  },
+  {
+   "frame": 6,
+   "t": 125,
+   "label": "menu"
+  },
+  {
+   "frame": 7,
+   "t": 150,
+   "label": "menu"
+  },
+  {
+   "frame": 8,
+   "t": 175,
+   "label": "menu"
+  },
+  {
+   "frame": 10,
+   "t": 225,
+   "label": "menu"
+  },
+  {
+   "frame": 12,
+   "t": 275,
+   "label": "gameplay"
+  },
+  {
+   "frame": 13,
+   "t": 300,
+   "label": "gameplay"
+  },
+  {
+   "frame": 14,
+   "t": 325,
+   "label": "gameplay"
+  },
+  {
+   "frame": 15,
+   "t": 350,
+   "label": "gameplay"
+  },
+  {
+   "frame": 16,
+   "t": 375,
+   "label": "gameplay"
+  },
+  {
+   "frame": 18,
+   "t": 425,
+   "label": "gameplay"
+  },
+  {
+   "frame": 19,
+   "t": 450,
+   "label": "gameplay"
+  },
+  {
+   "frame": 21,
+   "t": 500,
+   "label": "menu"
+  },
+  {
+   "frame": 22,
+   "t": 525,
+   "label": "menu"
+  },
+  {
+   "frame": 23,
+   "t": 550,
+   "label": "menu"
+  },
+  {
+   "frame": 24,
+   "t": 575,
+   "label": "menu"
+  },
+  {
+   "frame": 26,
+   "t": 625,
+   "label": "gameplay"
+  },
+  {
+   "frame": 29,
+   "t": 700,
+   "label": "gameplay"
+  },
+  {
+   "frame": 30,
+   "t": 725,
+   "label": "gameplay"
+  },
+  {
+   "frame": 31,
+   "t": 750,
+   "label": "menu"
+  },
+  {
+   "frame": 32,
+   "t": 775,
+   "label": "menu"
+  },
+  {
+   "frame": 33,
+   "t": 800,
+   "label": "menu"
+  },
+  {
+   "frame": 34,
+   "t": 825,
+   "label": "gameplay"
+  },
+  {
+   "frame": 35,
+   "t": 850,
+   "label": "gameplay"
+  },
+  {
+   "frame": 36,
+   "t": 875,
+   "label": "gameplay"
+  },
+  {
+   "frame": 37,
+   "t": 900,
+   "label": "gameplay"
+  },
+  {
+   "frame": 38,
+   "t": 925,
+   "label": "menu"
+  },
+  {
+   "frame": 39,
+   "t": 950,
+   "label": "gameplay"
+  },
+  {
+   "frame": 40,
+   "t": 975,
+   "label": "gameplay"
+  },
+  {
+   "frame": 41,
+   "t": 1000,
+   "label": "gameplay"
+  },
+  {
+   "frame": 42,
+   "t": 1025,
+   "label": "gameplay"
+  },
+  {
+   "frame": 43,
+   "t": 1050,
+   "label": "gameplay"
+  },
+  {
+   "frame": 44,
+   "t": 1075,
+   "label": "gameplay"
+  },
+  {
+   "frame": 46,
+   "t": 1125,
+   "label": "gameplay"
+  },
+  {
+   "frame": 47,
+   "t": 1150,
+   "label": "gameplay"
+  },
+  {
+   "frame": 48,
+   "t": 1175,
+   "label": "gameplay"
+  },
+  {
+   "frame": 49,
+   "t": 1200,
+   "label": "gameplay"
+  },
+  {
+   "frame": 50,
+   "t": 1225,
+   "label": "gameplay"
+  },
+  {
+   "frame": 51,
+   "t": 1250,
+   "label": "gameplay"
+  },
+  {
+   "frame": 53,
+   "t": 1300,
+   "label": "gameplay"
+  },
+  {
+   "frame": 54,
+   "t": 1325,
+   "label": "gameplay"
+  },
+  {
+   "frame": 55,
+   "t": 1350,
+   "label": "gameplay"
+  },
+  {
+   "frame": 56,
+   "t": 1375,
+   "label": "gameplay"
+  },
+  {
+   "frame": 57,
+   "t": 1400,
+   "label": "gameplay"
+  },
+  {
+   "frame": 58,
+   "t": 1425,
+   "label": "gameplay"
+  },
+  {
+   "frame": 59,
+   "t": 1450,
+   "label": "gameplay"
+  },
+  {
+   "frame": 60,
+   "t": 1475,
+   "label": "gameplay"
+  },
+  {
+   "frame": 61,
+   "t": 1500,
+   "label": "gameplay"
+  },
+  {
+   "frame": 62,
+   "t": 1525,
+   "label": "gameplay"
+  },
+  {
+   "frame": 63,
+   "t": 1550,
+   "label": "gameplay"
+  },
+  {
+   "frame": 64,
+   "t": 1575,
+   "label": "gameplay"
+  },
+  {
+   "frame": 65,
+   "t": 1600,
+   "label": "gameplay"
+  },
+  {
+   "frame": 66,
+   "t": 1625,
+   "label": "gameplay"
+  },
+  {
+   "frame": 67,
+   "t": 1650,
+   "label": "gameplay"
+  },
+  {
+   "frame": 68,
+   "t": 1675,
+   "label": "gameplay"
+  },
+  {
+   "frame": 69,
+   "t": 1700,
+   "label": "gameplay"
+  },
+  {
+   "frame": 70,
+   "t": 1725,
+   "label": "gameplay"
+  },
+  {
+   "frame": 71,
+   "t": 1750,
+   "label": "gameplay"
+  },
+  {
+   "frame": 72,
+   "t": 1775,
+   "label": "gameplay"
+  },
+  {
+   "frame": 73,
+   "t": 1800,
+   "label": "gameplay"
+  },
+  {
+   "frame": 76,
+   "t": 1875,
+   "label": "gameplay"
+  },
+  {
+   "frame": 77,
+   "t": 1900,
+   "label": "gameplay"
+  },
+  {
+   "frame": 78,
+   "t": 1925,
+   "label": "gameplay"
+  },
+  {
+   "frame": 79,
+   "t": 1950,
+   "label": "gameplay"
+  },
+  {
+   "frame": 80,
+   "t": 1975,
+   "label": "gameplay"
+  },
+  {
+   "frame": 81,
+   "t": 2000,
+   "label": "gameplay"
+  },
+  {
+   "frame": 82,
+   "t": 2025,
+   "label": "gameplay"
+  },
+  {
+   "frame": 83,
+   "t": 2050,
+   "label": "gameplay"
+  },
+  {
+   "frame": 84,
+   "t": 2075,
+   "label": "gameplay"
+  },
+  {
+   "frame": 85,
+   "t": 2100,
+   "label": "gameplay"
+  },
+  {
+   "frame": 86,
+   "t": 2125,
+   "label": "gameplay"
+  },
+  {
+   "frame": 87,
+   "t": 2150,
+   "label": "gameplay"
+  },
+  {
+   "frame": 88,
+   "t": 2175,
+   "label": "gameplay"
+  },
+  {
+   "frame": 89,
+   "t": 2200,
+   "label": "gameplay"
+  },
+  {
+   "frame": 90,
+   "t": 2225,
+   "label": "gameplay"
+  },
+  {
+   "frame": 91,
+   "t": 2250,
+   "label": "gameplay"
+  },
+  {
+   "frame": 92,
+   "t": 2275,
+   "label": "gameplay"
+  },
+  {
+   "frame": 93,
+   "t": 2300,
+   "label": "gameplay"
+  },
+  {
+   "frame": 94,
+   "t": 2325,
+   "label": "gameplay"
+  },
+  {
+   "frame": 95,
+   "t": 2350,
+   "label": "gameplay"
+  },
+  {
+   "frame": 96,
+   "t": 2375,
+   "label": "gameplay"
+  },
+  {
+   "frame": 97,
+   "t": 2400,
+   "label": "gameplay"
+  },
+  {
+   "frame": 98,
+   "t": 2425,
+   "label": "gameplay"
+  },
+  {
+   "frame": 99,
+   "t": 2450,
+   "label": "gameplay"
+  },
+  {
+   "frame": 101,
+   "t": 2500,
+   "label": "gameplay"
+  },
+  {
+   "frame": 102,
+   "t": 2525,
+   "label": "gameplay"
+  },
+  {
+   "frame": 103,
+   "t": 2550,
+   "label": "gameplay"
+  },
+  {
+   "frame": 105,
+   "t": 2600,
+   "label": "gameplay"
+  },
+  {
+   "frame": 107,
+   "t": 2650,
+   "label": "gameplay"
+  },
+  {
+   "frame": 108,
+   "t": 2675,
+   "label": "gameplay"
+  },
+  {
+   "frame": 109,
+   "t": 2700,
+   "label": "gameplay"
+  },
+  {
+   "frame": 110,
+   "t": 2725,
+   "label": "gameplay"
+  },
+  {
+   "frame": 111,
+   "t": 2750,
+   "label": "gameplay"
+  },
+  {
+   "frame": 112,
+   "t": 2775,
+   "label": "gameplay"
+  },
+  {
+   "frame": 113,
+   "t": 2800,
+   "label": "gameplay"
+  },
+  {
+   "frame": 114,
+   "t": 2825,
+   "label": "gameplay"
+  },
+  {
+   "frame": 115,
+   "t": 2850,
+   "label": "gameplay"
+  },
+  {
+   "frame": 116,
+   "t": 2875,
+   "label": "gameplay"
+  },
+  {
+   "frame": 117,
+   "t": 2900,
+   "label": "gameplay"
+  },
+  {
+   "frame": 118,
+   "t": 2925,
+   "label": "gameplay"
+  },
+  {
+   "frame": 119,
+   "t": 2950,
+   "label": "gameplay"
+  },
+  {
+   "frame": 122,
+   "t": 3025,
+   "label": "gameplay"
+  },
+  {
+   "frame": 124,
+   "t": 3075,
+   "label": "gameplay"
+  },
+  {
+   "frame": 125,
+   "t": 3100,
+   "label": "menu"
+  },
+  {
+   "frame": 126,
+   "t": 3125,
+   "label": "gameplay"
+  },
+  {
+   "frame": 127,
+   "t": 3150,
+   "label": "gameplay"
+  },
+  {
+   "frame": 128,
+   "t": 3175,
+   "label": "menu"
+  },
+  {
+   "frame": 129,
+   "t": 3200,
+   "label": "menu"
+  },
+  {
+   "frame": 130,
+   "t": 3225,
+   "label": "gameplay"
+  },
+  {
+   "frame": 131,
+   "t": 3250,
+   "label": "menu"
+  },
+  {
+   "frame": 132,
+   "t": 3275,
+   "label": "menu"
+  },
+  {
+   "frame": 137,
+   "t": 3400,
+   "label": "menu"
+  },
+  {
+   "frame": 140,
+   "t": 3475,
+   "label": "gameplay"
+  },
+  {
+   "frame": 142,
+   "t": 3525,
+   "label": "menu"
+  },
+  {
+   "frame": 143,
+   "t": 3550,
+   "label": "menu"
+  },
+  {
+   "frame": 145,
+   "t": 3600,
+   "label": "menu"
+  },
+  {
+   "frame": 146,
+   "t": 3625,
+   "label": "menu"
+  },
+  {
+   "frame": 147,
+   "t": 3650,
+   "label": "menu"
+  },
+  {
+   "frame": 148,
+   "t": 3675,
+   "label": "menu"
+  },
+  {
+   "frame": 149,
+   "t": 3700,
+   "label": "gameplay"
+  },
+  {
+   "frame": 150,
+   "t": 3725,
+   "label": "gameplay"
+  },
+  {
+   "frame": 151,
+   "t": 3750,
+   "label": "gameplay"
+  },
+  {
+   "frame": 152,
+   "t": 3775,
+   "label": "menu"
+  },
+  {
+   "frame": 153,
+   "t": 3800,
+   "label": "gameplay"
+  },
+  {
+   "frame": 154,
+   "t": 3825,
+   "label": "gameplay"
+  },
+  {
+   "frame": 155,
+   "t": 3850,
+   "label": "gameplay"
+  },
+  {
+   "frame": 156,
+   "t": 3875,
+   "label": "gameplay"
+  },
+  {
+   "frame": 157,
+   "t": 3900,
+   "label": "gameplay"
+  },
+  {
+   "frame": 158,
+   "t": 3925,
+   "label": "gameplay"
+  },
+  {
+   "frame": 159,
+   "t": 3950,
+   "label": "gameplay"
+  },
+  {
+   "frame": 160,
+   "t": 3975,
+   "label": "gameplay"
+  },
+  {
+   "frame": 161,
+   "t": 4000,
+   "label": "gameplay"
+  },
+  {
+   "frame": 162,
+   "t": 4025,
+   "label": "gameplay"
+  },
+  {
+   "frame": 163,
+   "t": 4050,
+   "label": "gameplay"
+  },
+  {
+   "frame": 164,
+   "t": 4075,
+   "label": "gameplay"
+  },
+  {
+   "frame": 165,
+   "t": 4100,
+   "label": "gameplay"
+  },
+  {
+   "frame": 166,
+   "t": 4125,
+   "label": "gameplay"
+  },
+  {
+   "frame": 167,
+   "t": 4150,
+   "label": "gameplay"
+  },
+  {
+   "frame": 168,
+   "t": 4175,
+   "label": "gameplay"
+  },
+  {
+   "frame": 169,
+   "t": 4200,
+   "label": "gameplay"
+  },
+  {
+   "frame": 170,
+   "t": 4225,
+   "label": "gameplay"
+  },
+  {
+   "frame": 171,
+   "t": 4250,
+   "label": "gameplay"
+  },
+  {
+   "frame": 172,
+   "t": 4275,
+   "label": "gameplay"
+  },
+  {
+   "frame": 173,
+   "t": 4300,
+   "label": "gameplay"
+  },
+  {
+   "frame": 174,
+   "t": 4325,
+   "label": "gameplay"
+  },
+  {
+   "frame": 175,
+   "t": 4350,
+   "label": "gameplay"
+  },
+  {
+   "frame": 176,
+   "t": 4375,
+   "label": "menu"
+  },
+  {
+   "frame": 177,
+   "t": 4400,
+   "label": "menu"
+  },
+  {
+   "frame": 178,
+   "t": 4425,
+   "label": "gameplay"
+  },
+  {
+   "frame": 180,
+   "t": 4475,
+   "label": "gameplay"
+  },
+  {
+   "frame": 182,
+   "t": 4525,
+   "label": "gameplay"
+  },
+  {
+   "frame": 183,
+   "t": 4550,
+   "label": "gameplay"
+  },
+  {
+   "frame": 184,
+   "t": 4575,
+   "label": "gameplay"
+  },
+  {
+   "frame": 185,
+   "t": 4600,
+   "label": "gameplay"
+  },
+  {
+   "frame": 186,
+   "t": 4625,
+   "label": "menu"
+  },
+  {
+   "frame": 187,
+   "t": 4650,
+   "label": "gameplay"
+  },
+  {
+   "frame": 188,
+   "t": 4675,
+   "label": "gameplay"
+  },
+  {
+   "frame": 189,
+   "t": 4700,
+   "label": "gameplay"
+  },
+  {
+   "frame": 190,
+   "t": 4725,
+   "label": "gameplay"
+  },
+  {
+   "frame": 191,
+   "t": 4750,
+   "label": "gameplay"
+  },
+  {
+   "frame": 192,
+   "t": 4775,
+   "label": "menu"
+  },
+  {
+   "frame": 193,
+   "t": 4800,
+   "label": "gameplay"
+  },
+  {
+   "frame": 194,
+   "t": 4825,
+   "label": "gameplay"
+  },
+  {
+   "frame": 195,
+   "t": 4850,
+   "label": "gameplay"
+  },
+  {
+   "frame": 196,
+   "t": 4875,
+   "label": "gameplay"
+  },
+  {
+   "frame": 197,
+   "t": 4900,
+   "label": "gameplay"
+  },
+  {
+   "frame": 198,
+   "t": 4925,
+   "label": "gameplay"
+  },
+  {
+   "frame": 199,
+   "t": 4950,
+   "label": "gameplay"
+  },
+  {
+   "frame": 200,
+   "t": 4975,
+   "label": "gameplay"
+  },
+  {
+   "frame": 201,
+   "t": 5000,
+   "label": "gameplay"
+  },
+  {
+   "frame": 202,
+   "t": 5025,
+   "label": "gameplay"
+  },
+  {
+   "frame": 203,
+   "t": 5050,
+   "label": "gameplay"
+  },
+  {
+   "frame": 204,
+   "t": 5075,
+   "label": "gameplay"
+  },
+  {
+   "frame": 205,
+   "t": 5100,
+   "label": "gameplay"
+  },
+  {
+   "frame": 206,
+   "t": 5125,
+   "label": "menu"
+  },
+  {
+   "frame": 207,
+   "t": 5150,
+   "label": "menu"
+  },
+  {
+   "frame": 208,
+   "t": 5175,
+   "label": "menu"
+  },
+  {
+   "frame": 209,
+   "t": 5200,
+   "label": "menu"
+  },
+  {
+   "frame": 210,
+   "t": 5225,
+   "label": "menu"
+  },
+  {
+   "frame": 211,
+   "t": 5250,
+   "label": "menu"
+  },
+  {
+   "frame": 212,
+   "t": 5275,
+   "label": "gameplay"
+  },
+  {
+   "frame": 214,
+   "t": 5325,
+   "label": "gameplay"
+  },
+  {
+   "frame": 215,
+   "t": 5350,
+   "label": "gameplay"
+  },
+  {
+   "frame": 216,
+   "t": 5375,
+   "label": "menu"
+  },
+  {
+   "frame": 217,
+   "t": 5400,
+   "label": "menu"
+  },
+  {
+   "frame": 219,
+   "t": 5450,
+   "label": "gameplay"
+  },
+  {
+   "frame": 221,
+   "t": 5500,
+   "label": "menu"
+  },
+  {
+   "frame": 222,
+   "t": 5525,
+   "label": "menu"
+  },
+  {
+   "frame": 223,
+   "t": 5550,
+   "label": "menu"
+  },
+  {
+   "frame": 225,
+   "t": 5600,
+   "label": "menu"
+  },
+  {
+   "frame": 226,
+   "t": 5625,
+   "label": "menu"
+  },
+  {
+   "frame": 227,
+   "t": 5650,
+   "label": "gameplay"
+  },
+  {
+   "frame": 228,
+   "t": 5675,
+   "label": "menu"
+  },
+  {
+   "frame": 229,
+   "t": 5700,
+   "label": "gameplay"
+  },
+  {
+   "frame": 231,
+   "t": 5750,
+   "label": "menu"
+  },
+  {
+   "frame": 232,
+   "t": 5775,
+   "label": "menu"
+  },
+  {
+   "frame": 233,
+   "t": 5800,
+   "label": "menu"
+  }
+ ]
+}

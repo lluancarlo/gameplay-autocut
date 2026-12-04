@@ -1,8 +1,9 @@
-"""Result improvements: captions, teaser/follow composition, voice markers, scene-cut snapping."""
+"""Result improvements: captions, teaser composition, voice markers, scene-cut snapping."""
 
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from src import captions, composer, shorts
 from src.moments import engine, visual
@@ -56,17 +57,14 @@ def test_filter_arg_escapes_windows_paths(tmp_path):
     assert "\\:" in arg and "\\\\" not in arg and arg.startswith("ass='")
 
 
-def test_lerp_expression_is_piecewise():
-    expr = composer._lerp_expr([(0, 0), (1, 10), (2, 10)])
-    assert expr == "if(lt(t,1.00),0.0+(10.000)*(t-0.00),if(lt(t,2.00),10.0+(0.000)*(t-1.00),10.0))"
-    assert composer._lerp_expr([(0, 5)]) == "5.0"
-
-
-def test_follow_graph_is_full_height_9_16():
-    info = SimpleNamespace(width=1920, height=1080)
-    graph = composer.follow_graph("0:v", "v0", info, shorts.Settings.load(), [(0, 0.0), (1, 1.0)])
-    assert "crop=w=608:h=1080" in graph and "scale=1080:1920" in graph and graph.endswith("[v0]")
-    assert "1312.0" in graph            # clamped to the right edge (1920 - 608)
+def test_teaser_fades_into_the_main_video():
+    short = composer.Short(10, 30, teaser_at=20)
+    assert composer.boundary_fades(short, 0, composer.TEASER_S) == (0.0, pytest.approx(0.4))
+    assert composer.boundary_fades(short, 1, 20) == (pytest.approx(0.4), 0.0)
+    assert composer.boundary_fades(short, 2, 5) == (0.0, 0.0)
+    assert composer.boundary_fades(composer.Short(10, 30), 0, 20) == (0.0, 0.0)      # no teaser, no fade
+    assert composer.fade_video("v0", "vf0", 1.5, 0.0, 0.4) == "[v0]fade=t=out:st=1.100:d=0.400[vf0]"
+    assert composer.fade_video("v1", "vf1", 9, 0.4, 0.0) == "[v1]fade=t=in:st=0:d=0.400[vf1]"
 
 
 def test_teaser_adds_length():

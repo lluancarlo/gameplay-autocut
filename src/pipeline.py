@@ -370,17 +370,11 @@ def preview_clip(
     cancel: video_io.Canceller | None = None,
 ) -> Path:
     """One frame of `source` at `at` seconds, composited exactly as the short will be."""
-    from . import composer
-    from .moments import motion
-
     settings = settings or shorts.Settings.load()
     info = video_io.probe(source)
-    if mode == "follow":
-        track = motion.focus_track(source, max(0.0, at - 2), at + 2, info.width / info.height,
-                                   cancel or video_io.Canceller())
-        x = min(track, key=lambda k: abs(k[0] - min(at, 2.0)))[1]
-        graph = composer.follow_graph("0:v", "out", info, settings, [(0.0, x)])
-        return video_io.render_still(source, dest, graph, at, out_label="out", cancel=cancel)
+    if mode == "webcam":
+        graph, label = shorts.webcam_filtergraph(info.width, info.height, settings)
+        return video_io.render_still(source, dest, graph, at, out_label=label, cancel=cancel)
     layout = shorts.plan(info, settings)
     graph, label = shorts.filtergraph(layout, settings)
     return video_io.render_still(source, dest, graph, at, out_label=label, cancel=cancel)
@@ -395,6 +389,7 @@ def make_shorts(
     mode: str = "bars",
     teaser: bool = False,
     captions: bool = True,
+    overlay: str | None = None,
     words: list | None = None,
     subtitles: list | None = None,
     voice_track: int | None = None,
@@ -407,12 +402,14 @@ def make_shorts(
     `menus` ([start, end) seconds the analysis took out as menus) are always cut, exactly at their edges;
     nothing else is: the clip's bounds, as set in step 2, are what the short keeps. voice_track is the player's own microphone track, which the game ducks under."""
     from . import captions as caption_files, composer, config
-    from .moments import audio, motion
+    from .moments import audio
 
     cancel = cancel or video_io.Canceller()
     settings = settings or shorts.Settings.load()
     info = video_io.probe(source)
     tracks = audio.track_count(source)
+    overlay = caption_files.overlay_of(overlay, captions)   # "captions", "title" (item["title"]) or "none"
+    captions = overlay == "captions"
     dest_dir.mkdir(parents=True, exist_ok=True)
     total = sum(i["end"] - i["start"] for i in items) or 1.0
     span = Span(progress)
@@ -437,13 +434,14 @@ def make_shorts(
         menu_cut = (end - start) - sum(b - a for a, b in segments)
         log(f"   🎞️  {index}/{len(items)} · {clock(start)} → {clock(end)} ({end - start:.0f}s"
             + (f", {menu_cut:.0f}s of menu cut" if menu_cut >= 1 else "") + ")")
-        if mode == "follow":
-            short.focus = motion.focus_track(source, start, end, info.width / info.height, cancel)
         if captions:
             ass = config.DATA_DIR / "captions" / f"{dest.stem}.ass"
             short.captions = caption_files.write(ass, start, end, voice_words=words, subtitles=subtitles,
-                                                 offset=short.teaser, follow=mode == "follow",
-                                                 pieces=short.pieces)
+                                                 offset=short.teaser, pieces=short.pieces)
+        elif overlay == "title" and item.get("title"):
+            ass = config.DATA_DIR / "captions" / f"{dest.stem}.title.ass"
+            band = caption_files.top_band(info.width, info.height, settings, mode)
+            short.captions = caption_files.write_title(ass, item["title"], short.length, band)
         composer.render(source, dest, short, settings, info, mode=mode, audio_tracks=min(tracks, 4),
                         progress=share.counting(), cancel=cancel)
         share.done()

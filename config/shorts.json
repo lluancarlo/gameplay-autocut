@@ -24,6 +24,11 @@
     "_blur_note": "The blur runs on a 1/blur_downscale-size copy and is scaled back up, so the effective full-resolution sigma is blur_sigma * blur_downscale (8 * 8 = 64). A real sigma-64 gaussian over a 1080x1920 plane is the slowest filter in the graph by a wide margin and looks the same -- past a certain radius the upscale interpolation IS the blur. Raise blur_downscale for speed, blur_sigma for a softer fill."
   },
 
+  "teaser": {
+    "_note": "fade_s: seconds of fade-out at the end of the teaser and fade-in at the start of the main video (video and audio, no change in length); 0 turns it off.",
+    "fade_s": 0.4
+  },
+
   "audio": {
     "_note": "Shorts are normalised to the loudness platforms play at (loudness_lufs, true_peak_db), so none is too quiet or distorts. When the player's voice has its own track, the game ducks under it (sidechain compression: duck_threshold 0..1, duck_ratio, duck_release_ms) and the voice gets a light FFT denoise (denoise_nf dB; null turns it off).",
     "loudness_lufs": -14,
@@ -41,5 +46,12 @@
     "right": 0,
     "top": 0,
     "bottom": 0
+  },
+
+  "webcam": {
+    "_note": "Layout 'webcam': webcam crop (full canvas width) stacked over a gameplay crop, centred vertically over the blurred backdrop. Rects are normalized x,y,w,h of the source frame; game_rect null = centred square (side = source height).",
+    "rect": [0.0058, 0.0167, 0.276, 0.369],
+    "game_rect": null,
+    "gap": 12
   }
 }

@@ -1,9 +1,11 @@
 {
   "version": 1,
-  "_note": "The games Gameplay AutoCut knows, picked in step 1. `name` is shown in the window; `judge_name` is what the AI review is told the game is; `menus` names the menu detector in config/menus/<menus>.npz (built by tools/menu_detector.py), or null when there is none yet -- then menus are only pushed down in the score, as before. A new game is one entry here plus, once trained, its detector file.",
+  "_note": "The games Gameplay AutoCut knows, picked in step 1. `name` is shown in the window; `judge_name` is what the AI review is told the game is; `menus` names the menu detector in config/menus/<menus>.npz (built by tools/menu_detector.py), or null when there is none yet -- then menus are only pushed down in the score, as before. `webcam` is the facecam overlay rectangle [x, y, w, h] (0..1) when the footage has one: OCR ignores it. A new game is one entry here plus, once trained, its detector file.",
   "default": "gta6",
   "games": {
     "gta6": {"name": "GTA 6", "judge_name": "GTA 6", "menus": "gta6"},
+    "wardogs": {"name": "WarDogs", "menus": "wardogs", "webcam": [0.0058, 0.0167, 0.276, 0.369],
+                "judge_name": "WarDogs, a 100-player 3-team first-person shooter (points come from holding control zones, kills pay cash, friendly fire is on); the fun moments are multi-kills, clutch or close gunfights, long-range or sniper kills, vehicle kills and explosions, funny reactions from the player, and a round win or defeat"},
     "other": {"name": "Other game", "judge_name": "video game", "menus": null}
   }
 }

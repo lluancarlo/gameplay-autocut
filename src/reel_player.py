@@ -1,8 +1,8 @@
 """Tab 4's player: a reel as it will come out, playing live -- or a reel already rendered.
 
 Preview: the recording plays through a QVideoSink and every frame is drawn into a 9:16 canvas the way
-the render will draw it (shorts.plan's geometry: the clip at `zoom` over its own blurred, darkened copy,
-or the full-height window that follows the action). The reel's pieces play in order -- the teaser, then
+the render will draw it (shorts.plan's geometry: the clip at `zoom` over its own blurred, darkened copy).
+The reel's pieces play in order -- the teaser, then
 the clip with its menus jumped over -- so what you hear is what the render will have.
 
 Rendered: the MP4 itself, nothing composited on top.
@@ -22,7 +22,9 @@ from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcu
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from . import shorts
+from PySide6.QtGui import QFont, QFontMetricsF, QPainterPath
+
+from . import captions, shorts
 from .timeline_view import clock
 
 FRAME_MAX_H = 720          # frames are kept at most this tall: plenty for a 9:16 preview
@@ -74,19 +76,6 @@ class Reel:
         return self.pieces[join][1], self.pieces[join + 1][0]
 
 
-def focus_at(keys: list[tuple[float, float]], t: float) -> float:
-    """Follow mode's horizontal centre (0..1) at `t` seconds from the clip start: linear between keys,
-    as the render's crop expression is."""
-    if not keys:
-        return 0.5
-    if t <= keys[0][0]:
-        return keys[0][1]
-    for (t0, x0), (t1, x1) in zip(keys, keys[1:]):
-        if t < t1:
-            return x0 + (x1 - x0) * (t - t0) / max(t1 - t0, 1e-3)
-    return keys[-1][1]
-
-
 # --------------------------------------------------------------------------- drawing one frame
 
 
@@ -106,7 +95,7 @@ def _blurred(cover: QImage, size: QSize, settings: shorts.Settings) -> QImage:
 
 
 def compose(painter: QPainter, target: QRectF, image: QImage, source: QSize, settings: shorts.Settings,
-            mode: str, focus: float = 0.5) -> None:
+            mode: str) -> None:
     """Draw `image` (a frame of a `source`-sized video, possibly shrunk) into `target` as the reel shows it.
 
     Everything is worked out in canvas pixels (1080x1920) and file pixels, like the render, then scaled."""
@@ -124,10 +113,17 @@ def compose(painter: QPainter, target: QRectF, image: QImage, source: QSize, set
     painter.scale(target.width() / cw, target.height() / ch)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     painter.fillRect(QRectF(0, 0, cw, ch), Qt.GlobalColor.black)
-    if mode == "follow":
-        width = min(sw, int(round(sh * cw / ch / 2)) * 2)
-        x = min(max(focus * sw - width / 2, 0.0), sw - width)
-        painter.drawImage(QRectF(0, 0, cw, ch), image, src(x, 0, width, sh))
+    if mode == "webcam":
+        g = shorts.webcam_geometry(sw, sh, settings)
+        cover = max(cw / sw, ch / sh)
+        w, h = cw / cover, ch / cover
+        part = image.copy(src((sw - w) / 2, (sh - h) / 2, w, h).toRect())
+        size = QSize(max(2, round(target.width())), max(2, round(target.height())))
+        painter.drawImage(QRectF(0, 0, cw, ch), _blurred(part, size, settings))
+        darken = round((1 - max(0.0, min(1.0, settings.opacity))) * 255)
+        painter.fillRect(QRectF(0, 0, cw, ch), QColor(0, 0, 0, darken))
+        for crop, y, hh in ((g["cam_crop"], g["cam_y"], g["cam_h"]), (g["game_crop"], g["game_y"], g["game_h"])):
+            painter.drawImage(QRectF(0, y, cw, hh), image, src(*crop))
         painter.restore()
         return
 
@@ -149,6 +145,62 @@ def compose(painter: QPainter, target: QRectF, image: QImage, source: QSize, set
     painter.drawImage(QRectF((cw - layout.visible_w) / 2, (ch - layout.visible_h) / 2 + layout.offset_y,
                              layout.visible_w, layout.visible_h),
                       image, src(x0 * per, y0 * per, layout.visible_w * per, layout.visible_h * per))
+    painter.restore()
+
+
+def _outlined(painter: QPainter, x: float, baseline: float, text: str, font: QFont, fill: QColor) -> None:
+    path = QPainterPath()
+    path.addText(x, baseline, font, text)
+    painter.setPen(QPen(QColor(0, 0, 0), 12, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawPath(path)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(fill)
+    painter.drawPath(path)
+
+
+def draw_overlay(painter: QPainter, target: QRectF, settings: shorts.Settings, source: QSize, mode: str, *,
+                 title: str = "", voice: list[tuple[str, bool]] | None = None, game: str | None = None) -> None:
+    """The text the render burns in, approximately, over the reel drawn into `target`: the title in the
+    top band, or the voice caption at the bottom (the word being said in yellow) and the game's subtitle at the top."""
+    cw, ch = settings.canvas_w, settings.canvas_h
+    painter.save()
+    painter.translate(target.topLeft())
+    painter.scale(target.width() / cw, target.height() / ch)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    black = QFont("Arial Black")
+    black.setPixelSize(captions.TITLE_SIZE)
+    if title:
+        rows, size, margin = captions.title_layout(
+            title, captions.top_band(source.width(), source.height(), settings, mode))
+        black.setPixelSize(size)
+        metrics = QFontMetricsF(black)
+        for n, row in enumerate(rows):
+            _outlined(painter, (cw - metrics.horizontalAdvance(row)) / 2, margin + n * size * 1.2 + size * 0.95,
+                      row, black, QColor(255, 255, 255))
+    if voice:
+        black.setPixelSize(76)
+        text = " ".join(word for word, _now in voice)
+        width = QFontMetricsF(black).horizontalAdvance(text)
+        if width > cw - 120:                                   # one line: shrink to fit
+            black.setPixelSize(max(30, int(76 * (cw - 120) / width)))
+        metrics = QFontMetricsF(black)
+        x = (cw - metrics.horizontalAdvance(text)) / 2
+        for n, (word, now) in enumerate(voice):
+            _outlined(painter, x, ch - 260 - metrics.descent(), word, black,
+                      QColor(255, 255, 0) if now else QColor(255, 255, 255))
+            x += metrics.horizontalAdvance(word + " ")
+    if game:
+        font = QFont("Arial")
+        font.setPixelSize(52)
+        font.setBold(True)
+        box = QRectF(80, 300, cw - 160, 220)
+        painter.setFont(font)
+        flags = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
+        used = painter.boundingRect(box, int(flags.value if hasattr(flags, "value") else flags), game)
+        painter.fillRect(used.adjusted(-12, -6, 12, 6), QColor(0, 0, 0, 150))
+        painter.setPen(QColor(240, 240, 240))
+        painter.drawText(box, int(flags.value if hasattr(flags, "value") else flags), game)
     painter.restore()
 
 
@@ -186,7 +238,8 @@ class Canvas(QWidget):
             fit.moveCenter(rect.center())
             painter.drawImage(fit, p.image)
             return
-        compose(painter, rect, p.image, p.source_size, p.settings, p.mode, p.focus_now())
+        compose(painter, rect, p.image, p.source_size, p.settings, p.mode)
+        draw_overlay(painter, rect, p.settings, p.source_size, p.mode, **p.overlay_now())
 
 
 class ReelBar(QWidget):
@@ -270,8 +323,10 @@ class ReelPlayer(QWidget):
         self.source_size = QSize()
         self.settings: shorts.Settings | None = None
         self.mode = "bars"
-        self.focus: list[tuple[float, float]] = []
-        self.focus_from = 0.0        # the clip start the focus keys count from
+        self.overlay, self.title = "none", ""
+        self._words = self._subtitles = None
+        self._groups: list[list] = []
+        self._lines: list = []
         self.placeholder = "Pick a reel"
         self.frame_s = 1 / 30
         self._piece = 0
@@ -334,11 +389,9 @@ class ReelPlayer(QWidget):
     # -- what plays
 
     def show_preview(self, source: Path, reel: Reel, settings: shorts.Settings, mode: str, fps: float,
-                     focus: list[tuple[float, float]] | None = None, focus_from: float = 0.0,
                      play: bool = True) -> None:
         """Play `reel` (pieces of the recording `source`) framed as the render will frame it."""
         self.settings, self.mode = settings, mode
-        self.focus, self.focus_from = focus or [], focus_from
         self.bar.color = PIECE_COLOR
         self._load(source, reel, file_mode=False, fps=fps, play=play)
 
@@ -352,12 +405,28 @@ class ReelPlayer(QWidget):
         self._load(path, Reel([(0.0, 1e9)]), file_mode=True, fps=fps, play=play)
         self._duration(self.player.duration())
 
-    def set_framing(self, settings: shorts.Settings, mode: str) -> None:
-        self.settings, self.mode = settings, mode
+    def set_overlay(self, kind: str, title: str = "", words: list | None = None, subtitles: list | None = None) -> None:
+        """What the preview writes over the picture: "captions", "title" or "none" (as the render will)."""
+        self.overlay, self.title = kind, title
+        if kind == "captions" and (words is not self._words or subtitles is not self._subtitles):
+            self._words, self._subtitles = words, subtitles
+            self._groups = captions.chunks(sorted(words or [], key=lambda w: w.start))
+            self._lines = captions.game_lines(subtitles or [])
         self.canvas.update()
 
-    def set_focus(self, keys: list[tuple[float, float]], focus_from: float) -> None:
-        self.focus, self.focus_from = keys, focus_from
+    def overlay_now(self) -> dict:
+        """draw_overlay's text at the playhead."""
+        if self.file_mode or self.reel is None:
+            return {}
+        if self.overlay == "title":
+            return {"title": self.title}
+        if self.overlay == "captions" and not (self.reel.teaser and self._piece == 0):   # no captions in the teaser
+            voice, game = captions.caption_at(self._groups, self._lines, self._file_pos)
+            return {"voice": voice, "game": game}
+        return {}
+
+    def set_framing(self, settings: shorts.Settings, mode: str) -> None:
+        self.settings, self.mode = settings, mode
         self.canvas.update()
 
     def clear(self, placeholder: str = "Pick a reel") -> None:
@@ -486,9 +555,6 @@ class ReelPlayer(QWidget):
 
     def _show_state(self) -> None:
         self.play_button.setText("❚❚" if self.playing() else "▶")
-
-    def focus_now(self) -> float:
-        return focus_at(self.focus, self._file_pos - self.focus_from)
 
     # -- frames
 

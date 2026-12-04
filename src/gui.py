@@ -303,6 +303,7 @@ class MainWindow(QMainWindow):
         from .upload_tab import UploadTab
 
         self.upload_tab = UploadTab(self.prefs)
+        self.analyze_tab.game_combo.currentIndexChanged.connect(lambda _i: self.upload_tab.set_game(self.prefs.get("app/game")))
         self.steps = (self.analyze_tab, self.clips_tab, self.select_tab, self.shorts_tab, self.upload_tab)
         self.tabs = QTabWidget()
         for step, name, tip in ((self.analyze_tab, "1  Analyze", "Choose a recording and find its clips"),

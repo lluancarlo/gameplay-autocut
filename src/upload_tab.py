@@ -48,12 +48,10 @@ class UploadTab(Step):
         self.prefs = prefs
         self.defaults = youtube.Defaults.load()
         self._file_defaults = self.defaults
-        prefs.register("youtube/prefix", self.defaults.title_prefix)
         prefs.register("youtube/upper", self.defaults.title_uppercase, _flag)
-        prefs.register("youtube/footer", self.defaults.description_footer)
+        self.game: str = str(prefs.get("app/game") or "")   # "" = none chosen: the post template is empty
         self.apply_defaults(refresh=False)
         prefs.register("youtube/manifest", "")
-        prefs.register("youtube/tags", ",".join(self.defaults.tags))
         prefs.register("youtube/time", self.defaults.publish_time.strftime("%H:%M"))
         prefs.register("youtube/last_day", "")          # the latest day a short was scheduled for, any batch
         self.manifest: youtube.Manifest | None = None
@@ -200,9 +198,17 @@ class UploadTab(Step):
         right.addLayout(plan)
 
         # the same for every short; shown in File > Settings
-        self.tags_edit = QLineEdit(str(prefs.get("youtube/tags")))
+        self.tags_edit = QLineEdit(self._template("tags"))
         self.tags_edit.setToolTip("Comma-separated; 500 characters in all")
         self.tags_edit.textChanged.connect(self._tags_edited)
+        self.prefix_edit = QLineEdit(self._template("prefix"))
+        self.prefix_edit.setToolTip("Put first in every title, e.g. [GTAVI]. Empty for none.")
+        self.prefix_edit.textChanged.connect(lambda t: self._template_edited("prefix", t))
+        self.footer_edit = QLineEdit(self._template("footer"))
+        self.footer_edit.setToolTip("Added under every description, e.g. #GTA6 #GTAVI #Shorts. Empty for none.")
+        self.footer_edit.textChanged.connect(lambda t: self._template_edited("footer", t))
+        for edit in (self.tags_edit, self.prefix_edit, self.footer_edit):
+            edit.setEnabled(bool(self.game))
 
         self.bar = QProgressBar()
         self.bar.setMinimumHeight(20)
@@ -272,15 +278,41 @@ class UploadTab(Step):
         """The title prefix, capitals and description footer from File > Settings (over config/youtube.json)."""
         clean = lambda text: re.sub(r"[<>]", "", str(text or "")).strip()
         self.defaults = dataclasses.replace(
-            self._file_defaults, title_prefix=clean(self.prefs.get("youtube/prefix")),
+            self._file_defaults, title_prefix=clean(self._template("prefix")),
             title_uppercase=bool(self.prefs.get("youtube/upper")),
-            description_footer=clean(self.prefs.get("youtube/footer")))
+            description_footer=clean(self._template("footer")))
         if refresh:
             self._show_footer()
             for row in range(self.table.rowCount()):
                 self._show_short(row)
             self._count_title()
             self._refresh_go()
+
+    # -- the post template (tags, title prefix, description footer): one set per game, "" without a game
+
+    def _template(self, field: str) -> str:
+        if not self.game:
+            return ""
+        key = f"youtube/{self.game}/{field}"
+        if key not in self.prefs.values:
+            # the first build had one global set: it becomes the gta6 set
+            self.prefs.register(key, youtube.template_defaults(self.game)[field],
+                                legacy=f"youtube/{field}" if self.game == "gta6" else None)
+        return str(self.prefs.get(key))
+
+    def _template_edited(self, field: str, text: str) -> None:
+        if self.game:
+            self._template(field)         # (registers the slot)
+            self.prefs.set(f"youtube/{self.game}/{field}", text)
+        self.apply_defaults()
+
+    def set_game(self, game: str | None) -> None:
+        """The game chosen in tab 1 changed: show that game's tags, prefix and footer."""
+        self.game = str(game or "")
+        for edit, field in ((self.tags_edit, "tags"), (self.prefix_edit, "prefix"), (self.footer_edit, "footer")):
+            edit.setEnabled(bool(self.game))
+            edit.setText(self._template(field))
+        self.apply_defaults()
 
     def refresh_account(self) -> None:
         self._show_account()
@@ -523,7 +555,9 @@ class UploadTab(Step):
         return youtube.split_tags(self.tags_edit.text())
 
     def _tags_edited(self, text: str) -> None:
-        self.prefs.set("youtube/tags", text)
+        if self.game:
+            self._template("tags")
+            self.prefs.set(f"youtube/{self.game}/tags", text)
         length = youtube.tags_length(self._tags())
         self.tags_edit.setStyleSheet("color: #da1e28;" if length > youtube.TAGS_MAX else "")
         self.tags_edit.setToolTip(f"Comma-separated · {length}/{youtube.TAGS_MAX} characters")
@@ -726,9 +760,10 @@ class UploadTab(Step):
         self.cancel_button.setVisible(on)
         self.cancel_button.setEnabled(on)
         self.go_button.setVisible(not on)
-        for widget in (self.open_button, self.tags_edit, self.first_edit,
+        for widget in (self.open_button, self.first_edit,
                        self.time_edit, self.table, self.schedule_button, self.locate_button):
             widget.setEnabled(not on)
+        self.tags_edit.setEnabled(not on and bool(self.game))
         self._show_account()
         self._refresh_go()
         self._row_changed(self.table.currentRow())

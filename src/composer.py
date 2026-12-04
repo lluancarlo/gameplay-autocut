@@ -7,7 +7,7 @@ all are concatenated. One ffmpeg call per short.
 
 Framing modes:
   bars     the clip centred at `zoom` with blurred copies above and below (shorts.py).
-  follow   a full-height 9:16 window that glides to where the action is (motion.focus_track).
+  webcam   webcam crop stacked over a centred square of gameplay, blurred backdrop.
 
 Audio:
   - every track is mixed, so a microphone on its own track is in the short;
@@ -34,7 +34,6 @@ class Short:
     end: float
     teaser_at: float | None = None                       # centre of the teaser, seconds in the recording
     captions: Path | None = None                          # .ass file, timed on the short's own timeline
-    focus: list[tuple[float, float]] = field(default_factory=list)   # follow mode: (seconds from start, x 0..1)
     segments: list[tuple[float, float]] = field(default_factory=list)  # what is kept of [start, end] (menus cut out); empty = all
     voice_track: int | None = None                        # the player's microphone track, when separate
 
@@ -55,37 +54,26 @@ def audio_settings() -> dict:
     return config.load("shorts").get("audio", {})
 
 
-def _lerp_expr(keys: list[tuple[float, float]]) -> str:
-    """ffmpeg expression of t, piecewise linear through (t, value) keys."""
-    if len(keys) == 1:
-        return f"{keys[0][1]:.1f}"
-    expr = f"{keys[-1][1]:.1f}"
-    for (t0, v0), (t1, v1) in reversed(list(zip(keys[:-1], keys[1:]))):
-        slope = (v1 - v0) / max(t1 - t0, 1e-3)
-        expr = f"if(lt(t,{t1:.2f}),{v0:.1f}+({slope:.3f})*(t-{t0:.2f}),{expr})"
-    return expr
+def teaser_fade() -> float:
+    """Seconds of fade at the teaser -> main video boundary (shorts.json teaser.fade_s; 0 = none)."""
+    return max(0.0, float(config.load("shorts").get("teaser", {}).get("fade_s", 0.4)))
 
 
-def follow_graph(source: str, out: str, info: video_io.VideoInfo, settings: shorts.Settings,
-                 keys: list[tuple[float, float]]) -> str:
-    """Full-height 9:16 crop whose horizontal centre follows `keys` (x as a 0..1 fraction)."""
-    width = min(info.width, int(round(info.height * settings.canvas_w / settings.canvas_h / 2)) * 2)
-    half = width / 2
-    pixels = [(t, min(max(x * info.width - half, 0.0), info.width - width)) for t, x in (keys or [(0.0, 0.5)])]
-    return (f"[{source}]crop=w={width}:h={info.height}:x='{_lerp_expr(pixels)}':y=0,"
-            f"scale={settings.canvas_w}:{settings.canvas_h},setsar=1[{out}]")
+def boundary_fades(short: Short, index: int, length: float) -> tuple[float, float]:
+    """(fade in, fade out) seconds of piece `index`: out at the end of the teaser, in at the first segment."""
+    if short.teaser_at is None or index > 1:
+        return 0.0, 0.0
+    d = min(teaser_fade(), length / 2)
+    return (0.0, d) if index == 0 else (d, 0.0)
 
 
-def _focus_at(focus: list[tuple[float, float]], seconds: float) -> float:
-    return min(focus, key=lambda k: abs(k[0] - seconds))[1] if focus else 0.5
-
-
-def _focus_piece(focus: list[tuple[float, float]], offset: float, length: float) -> list[tuple[float, float]]:
-    """The focus keys of one piece, on that piece's own clock (each input starts at t=0)."""
-    keys = [(t - offset, x) for t, x in focus if offset <= t <= offset + length]
-    if not keys or keys[0][0] > 0:
-        keys.insert(0, (0.0, _focus_at(focus, offset)))
-    return keys
+def fade_video(src: str, out: str, length: float, fade_in: float, fade_out: float) -> str:
+    parts = []
+    if fade_in:
+        parts.append(f"fade=t=in:st=0:d={fade_in:.3f}")
+    if fade_out:
+        parts.append(f"fade=t=out:st={max(0.0, length - fade_out):.3f}:d={fade_out:.3f}")
+    return f"[{src}]{','.join(parts)}[{out}]"
 
 
 def _audio_graph(i: int, tracks: int, voice: int | None, cfg: dict) -> str:
@@ -116,31 +104,36 @@ def render(source: Path, dest: Path, short: Short, settings: shorts.Settings, in
     dest.parent.mkdir(parents=True, exist_ok=True)
     codec, options = video_io._encoder()
     acfg = audio_settings()
-    pieces = []                       # (seek, length, focus keys)
+    pieces = []                       # (seek, length)
     if short.teaser_at is not None:
-        pieces.append((max(0.0, short.teaser_at - TEASER_S / 2), TEASER_S,
-                       [(0.0, _focus_at(short.focus, short.teaser_at - short.start))]))
+        pieces.append((max(0.0, short.teaser_at - TEASER_S / 2), TEASER_S))
     for a, b in short.pieces:
-        pieces.append((a, b - a, _focus_piece(short.focus, a - short.start, b - a)))
+        pieces.append((a, b - a))
 
     args = [video_io.ffmpeg_exe(), "-y", "-loglevel", "error"]
-    for start, length, _keys in pieces:
+    for start, length in pieces:
         args += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(source)]
 
     graph, layout = [], shorts.plan(info, settings)
-    for i, (_start, length, keys) in enumerate(pieces):
-        if mode == "follow":
-            graph.append(follow_graph(f"{i}:v", f"v{i}", info, settings, keys))
+    for i, (_start, length) in enumerate(pieces):
+        if mode == "webcam":
+            graph.append(shorts.webcam_filtergraph(info.width, info.height, settings, f"{i}:v", f"v{i}", tag=str(i))[0])
         else:
             graph.append(shorts.filtergraph(layout, settings, f"{i}:v", f"v{i}", tag=str(i))[0])
+        fade_in, fade_out = boundary_fades(short, i, length)
+        if fade_in or fade_out:      # teaser -> main video: fade on the existing frames, so the timeline keeps its length
+            graph.append(fade_video(f"v{i}", f"vf{i}", length, fade_in, fade_out))
+        else:
+            graph.append(f"[v{i}]null[vf{i}]")
         if audio_tracks:
             graph.append(_audio_graph(i, audio_tracks, short.voice_track, acfg))
             if len(pieces) > 1:
-                graph.append(f"[a{i}]afade=t=in:d={FADE_S},afade=t=out:st={max(0.0, length - FADE_S):.3f}"
-                             f":d={FADE_S}[af{i}]")
+                graph.append(f"[a{i}]afade=t=in:d={max(FADE_S, fade_in)},"
+                             f"afade=t=out:st={max(0.0, length - max(FADE_S, fade_out)):.3f}"
+                             f":d={max(FADE_S, fade_out)}[af{i}]")
             else:
                 graph.append(f"[a{i}]anull[af{i}]")
-    streams = "".join(f"[v{i}]" + (f"[af{i}]" if audio_tracks else "") for i in range(len(pieces)))
+    streams = "".join(f"[vf{i}]" + (f"[af{i}]" if audio_tracks else "") for i in range(len(pieces)))
     graph.append(f"{streams}concat=n={len(pieces)}:v=1:a={1 if audio_tracks else 0}[vc]" +
                  ("[ac]" if audio_tracks else ""))
     video_out, audio_out = "vc", "ac"

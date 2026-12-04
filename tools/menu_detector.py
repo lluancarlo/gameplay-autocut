@@ -3,6 +3,7 @@
 Developer tooling: none of this is in the app or the .exe.
 
     python tools/menu_detector.py train                 # train-split recordings -> config/menus/gta6.npz
+    python tools/menu_detector.py --game wardogs train-sparse   # sparse frame labels (1 frame / 25 s)
     python tools/menu_detector.py test                  # score it on the tune split, against today's menu score
     python tools/menu_detector.py test --rec gta6-sample-01 --show
 
@@ -254,6 +255,84 @@ def test(args) -> int:
     return 0
 
 
+def sparse_frames(label: dict, frames_dir: Path | None) -> np.ndarray:
+    """Embeddings (float32 [n, 768]) of the labelled frames of a sparse label file, in file order.
+
+    Frames come from `frames_dir` (f00001.jpg ...) when given, else are cut from the video: one keyframe
+    every 25 s (-skip_frame nokey, so the video is never decoded in full), 2 ffmpeg threads; the image model runs on DirectML like the app (the CPU fp16 graph fails to load)."""
+    import subprocess
+    import tempfile
+
+    from PIL import Image
+
+    keep = tempfile.TemporaryDirectory() if frames_dir is None else None
+    folder = Path(keep.name) if keep else frames_dir
+    try:
+        if keep:
+            subprocess.run([video_io.ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
+                            "-skip_frame", "nokey", "-i", label["video"], "-vf", "fps=1/25,scale=860:-2",
+                            "-q:v", "4", "-vsync", "vfr", str(folder / "f%05d.jpg")], check=True)
+        try:
+            sess, _provider = vision.session(vision.model_path(print))
+        except Exception:  # noqa: BLE001 -- the fp16 graph fails to optimise on some CPU builds
+            import onnxruntime as ort
+
+            options = ort.SessionOptions()
+            options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+            sess = ort.InferenceSession(str(vision.model_path(print)), options, providers=["CPUExecutionProvider"])
+        name = sess.get_inputs()[0].name
+        out = []
+        for f in label["frames"]:
+            image = Image.open(folder / f"f{f['frame']:05d}.jpg").convert("RGB").resize((vision.SIZE, vision.SIZE))
+            vec = sess.run(["pooler_output"], {name: vision.to_pixels(np.asarray(image)[None])})[0][0]
+            out.append(vec / np.linalg.norm(vec))
+        return np.asarray(out, dtype=np.float32)
+    finally:
+        if keep:
+            keep.cleanup()
+
+
+def train_sparse(args) -> int:
+    """Train from sparse frame labels (eval/labels/<game>-menus-*.json with a `frames` list)."""
+    import json
+
+    files = sorted((args.folder / "labels").glob(f"{args.game}-menus-*.json"))
+    sets, names = [], []
+    for file in files:
+        label = json.loads(file.read_text(encoding="utf-8"))
+        if "frames" not in label:
+            continue
+        dirs = {d.split("=")[0]: Path(d.split("=")[1]) for d in args.frames_dir or []}
+        x = sparse_frames(label, dirs.get(label["recording"]))
+        sets.append((x, np.array([f["label"] == "menu" for f in label["frames"]])))
+        names.append(label["recording"])
+        print(f"   {names[-1]}: {len(x)} frames, {int(sets[-1][1].sum())} menu")
+    if len(sets) < 2:
+        print("Need at least 2 sparse label files")
+        return 1
+    print("\nLeave one video out (per-frame, threshold 0.5):")
+    best = None
+    for lam in LAMBDAS:
+        total = Score(0, 0, 0, 0)
+        for i, (x, y) in enumerate(sets):
+            w, b = fit([s for j, s in enumerate(sets) if j != i], lam)
+            pred = (x @ w + b) >= 0.0
+            total = total + score(pred, y, np.ones(len(y), dtype=bool))
+        acc = 1 - (total.fp + total.fn) / total.counted
+        print(f"  lambda {lam:g}: accuracy {acc:.1%}  precision {total.precision:.1%}  recall {total.recall:.1%}  "
+              f"gameplay called menu {total.fp}  menu missed {total.fn}")
+        precise = total.tp > 0 and total.precision >= MIN_PRECISION
+        key = (not precise, total.fn if precise else -total.precision)
+        if best is None or key < best[0]:
+            best = (key, lam)
+    lam = best[1]
+    w, b = fit(sets, lam)
+    info = {"recordings": names, "lambda": lam, "sparse": True, "frames": int(sum(len(y) for _x, y in sets)),
+            "menu_frames": int(sum(int(y.sum()) for _x, y in sets))}
+    print(f"\nChosen lambda {lam:g}; detector written to {menus.save(menus.Detector(args.game, w, b, vision.ENCODER_ID, info))}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -265,12 +344,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--edge", type=float, default=1.0, help="Seconds around each label edge left out.")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("train", help="Fit on the train split and write config/menus/<game>.npz.")
+    sp = sub.add_parser("train-sparse", help="Fit on sparse frame labels (frames cut from the videos, 1 per 25 s).")
+    sp.add_argument("--frames-dir", nargs="*", help="recording=dir of already cut frames, to skip the ffmpeg pass.")
     t = sub.add_parser("test", help="Score the detector (default: the tune split).")
     t.add_argument("--split", default="tune")
     t.add_argument("--rec", nargs="*", help="Recording ids to score instead of a split.")
     t.add_argument("--show", action="store_true", help="List every wrong span.")
     args = parser.parse_args(argv)
-    return train(args) if args.command == "train" else test(args)
+    return {"train": train, "train-sparse": train_sparse, "test": test}[args.command](args)
 
 
 if __name__ == "__main__":

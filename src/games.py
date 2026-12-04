@@ -13,6 +13,7 @@ class Game:
     name: str            # shown in the window
     judge_name: str      # what the AI review is told the game is
     menus: str | None    # menu detector id (config/menus/<id>.npz), or None
+    webcam: tuple[float, float, float, float] | None = None   # facecam overlay [x, y, w, h], 0..1, or None
 
 
 def _data() -> dict:
@@ -24,7 +25,12 @@ def default_id() -> str:
 
 
 def all_games() -> list[Game]:
-    return [Game(key, v["name"], v.get("judge_name", v["name"]), v.get("menus")) for key, v in _data()["games"].items()]
+    return [Game(key, v["name"], v.get("judge_name", v["name"]), v.get("menus"), _rect(v.get("webcam")))
+            for key, v in _data()["games"].items()]
+
+
+def _rect(value) -> tuple[float, float, float, float] | None:
+    return tuple(float(x) for x in value) if value else None
 
 
 def get(game_id: str | None) -> Game:

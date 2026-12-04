@@ -36,7 +36,7 @@ The window has five tabs:
    the AI's reason, what was detected, length…) with a preview player. Check the
    ones that become reels; they turn yellow everywhere.
 4. **Make reels**: watch each reel as it will come out — a live 9:16 player with
-   the framing (blurred bars, or follow the action), the teaser and the menu jumps,
+   the framing (blurred bars, or webcam on top of the gameplay), the teaser and the menu jumps,
    with play/pause, ±1 s, frame steps and a scrub bar. Pick captions (your voice +
    the game's dialogue) and an optional teaser that opens with the best second,
    then generate them all or just the one you are watching. A rendered reel plays
@@ -55,6 +55,8 @@ descriptions are posted (tags, title prefix, capitals, description footer). **Fi
 Your voice is detected automatically, whether it is on its own audio track or
 mixed with the game. Say **"clipar agora"** while playing and the moment you just
 played becomes a clip, scored by the AI like the rest.
+
+**WarDogs** is supported too (pick it in step 1): its map, scoreboard, death and round-end screens are cut, the facecam area is ignored when reading on-screen text, and the highlight review knows what is fun in a shooter. Its menu detector is trained from sparse labels (`tools/menu_detector.py --game wardogs train-sparse`).
 
 **Menus are cut out.** For GTA 6, pause menus, the map, settings, loading and save
 screens are detected and taken out before the best moments are found, so a quick

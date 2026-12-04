@@ -346,11 +346,11 @@ def _busy(curves: dict, vis, m: int) -> np.ndarray:
 
 
 def _screen(path: Path, duration: float, cache: Path, cfg: dict, words, busy: np.ndarray, skip: np.ndarray, n: int,
-            log, span: Span, cancel):
+            log, span: Span, cancel, game: games.Game | None = None):
     """OCR where it pays: seconds with speech (subtitles) and around the action (police notifications).
 
     Real time throughout: `busy` and `skip` (menu seconds, never read) are per second of the recording."""
-    ocfg = cfg.get("ocr", {})
+    ocfg = ocr.settings(cfg.get("ocr", {}), game.id if game else None)
     if not ocfg.get("enabled", False):
         return None
     try:
@@ -364,7 +364,8 @@ def _screen(path: Path, duration: float, cache: Path, cfg: dict, words, busy: np
         reach = int(ocfg["around_action_s"])
         for t in np.flatnonzero(busy):
             want[max(0, t - reach):min(n, t + reach + 1)] = True
-        found = ocr.scan(path, duration, ocfg, skip, want, log=log, progress=span.counting(), cancel=cancel)
+        found = ocr.scan(path, duration, ocfg, skip, want, log=log, progress=span.counting(), cancel=cancel,
+                          mask=game.webcam if game else None)
         ocr.save(cache, found)
         return found
     except video_io.Cancelled:
@@ -702,11 +703,15 @@ def find_moments(
             vis.novelty[join:join + 3] = 0.0
 
     groups = {name: sounds.group(reaction_tags if name == "reaction" else tagged, names)
-              for name, names in cfg["sound_groups"].items()}
+              for name, names in sounds.groups_for(cfg, profile.id).items()}
     groups = {name: _fit(probs, names, n) for name, (probs, names) in groups.items()}
     heard_by_second = dict(groups)   # on the real timeline, for the AI review's timeline
     groups = {name: (tl.condense(probs), tl.condense(names)) for name, (probs, names) in groups.items()}
     action = np.maximum(groups["gunfire"][0], groups["explosion"][0])
+    dens = sounds.density_settings(cfg, profile.id)
+    if dens["weight"] > 0:   # sustained fire counts for more than one loud bang
+        action = (1 - dens["weight"]) * action + dens["weight"] * sounds.density(
+            groups["gunfire"][0], dens["window_s"], dens["threshold"])
     action_labels = [g if a >= e else x for a, e, g, x in
                      zip(groups["gunfire"][0], groups["explosion"][0], groups["gunfire"][1], groups["explosion"][1])]
     loudness_db = signals.loudness_db(voice_samples, n)   # real timeline, dB: the AI review's "loud +N dB"
@@ -723,7 +728,7 @@ def find_moments(
 
     skip = menu_mask if menu_mask is not None else tl.expand(menu_runs)
     screen = _screen(path, duration, cache, cfg, words, tl.expand(_busy(curves, vis, m), False), skip, n, log,
-                     whole.slice(0.72, 0.8), cancel)
+                     whole.slice(0.72, 0.8), cancel, profile)
     if voice_track is not None:
         heard = voice.Voice("track", voice_track, player_words=list(words),
                             detail=f"your microphone, on track {voice_track + 1}")

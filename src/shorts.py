@@ -34,6 +34,9 @@ from dataclasses import dataclass
 from . import config, video_io
 
 
+DEFAULT_CAM_RECT = (0.0058, 0.0167, 0.276, 0.369)
+
+
 def _even(value: float) -> int:
     """Round to an even integer -- yuv420p subsamples in 2x2 blocks."""
     return max(2, int(round(value / 2)) * 2)
@@ -51,6 +54,11 @@ class Settings:
     blur_sigma: float
     blur_downscale: int
     crop: tuple[int, int, int, int]  # left, right, top, bottom
+    # "webcam" layout: normalized (x, y, w, h) of the webcam / gameplay in the source frame.
+    # None -> DEFAULT_CAM_RECT / a centred square.
+    cam_rect: tuple[float, float, float, float] | None = None
+    game_rect: tuple[float, float, float, float] | None = None
+    gap: int = 12  # px between webcam and gameplay on the canvas
 
     @classmethod
     def load(
@@ -60,8 +68,13 @@ class Settings:
         offset_y: int | None = None,
         opacity: float | None = None,
         blur_sigma: float | None = None,
+        cam_rect: tuple[float, float, float, float] | None = None,
+        game_rect: tuple[float, float, float, float] | None = None,
+        gap: int | None = None,
     ) -> "Settings":
         raw = config.load("shorts")
+        cam = raw.get("webcam", {})
+        rect = lambda v: tuple(float(x) for x in v) if v else None  # noqa: E731
         canvas = raw["canvas"]
         background = raw["background"]
         crop = raw["crop"]
@@ -83,6 +96,9 @@ class Settings:
                 int(crop["top"]),
                 int(crop["bottom"]),
             ),
+            cam_rect=rect(cam_rect or cam.get("rect")),
+            game_rect=rect(game_rect or cam.get("game_rect")),
+            gap=int(cam.get("gap", 12) if gap is None else gap),
         )
 
 
@@ -194,16 +210,8 @@ def plan(info: video_io.VideoInfo, settings: Settings) -> Layout:
     )
 
 
-def filtergraph(layout: Layout, settings: Settings, source: str = "0:v", out: str = "out",
-                tag: str = "") -> tuple[str, str]:
-    """Build the filter_complex for `layout`. Returns (graph, output label).
-
-    One decode feeds both branches through `split`. The background is the same
-    frame scaled to cover the canvas, blurred and darkened; the foreground is
-    laid over it.
-    """
-    canvas_w, canvas_h = layout.canvas_w, layout.canvas_h
-
+def _background(settings: Settings, canvas_w: int, canvas_h: int, tag: str) -> str:
+    """The blurred, darkened cover of `[bg{tag}]`, ending in `[backdrop{tag}]`."""
     # Blurring a full-size 1080x1920 plane at the radius this needs is by far
     # the most expensive thing in the graph, and pointless: shrink, blur small,
     # scale back up. Effective sigma is blur_sigma * blur_downscale.
@@ -222,6 +230,20 @@ def filtergraph(layout: Layout, settings: Settings, source: str = "0:v", out: st
         f"colorlevels=romax={opacity:g}:gomax={opacity:g}:bomax={opacity:g}"
         f"[backdrop{tag}]"
     )
+    return background
+
+
+def filtergraph(layout: Layout, settings: Settings, source: str = "0:v", out: str = "out",
+                tag: str = "") -> tuple[str, str]:
+    """Build the filter_complex for `layout`. Returns (graph, output label).
+
+    One decode feeds both branches through `split`. The background is the same
+    frame scaled to cover the canvas, blurred and darkened; the foreground is
+    laid over it.
+    """
+    canvas_w, canvas_h = layout.canvas_w, layout.canvas_h
+
+    background = _background(settings, canvas_w, canvas_h, tag)
 
     left, right, top, bottom = layout.crop
     steps = [f"scale={layout.scale_w}:{layout.scale_h}"]
@@ -243,4 +265,47 @@ def filtergraph(layout: Layout, settings: Settings, source: str = "0:v", out: st
     )
 
     graph = ";".join([f"[{source}]split=2[bg{tag}][fg{tag}]", background, foreground, overlay])
+    return graph, out
+
+
+def webcam_geometry(source_w: int, source_h: int, settings: Settings) -> dict:
+    """Webcam-over-gameplay stack, in source pixels (crops) and canvas pixels (placement)."""
+    cw, ch = settings.canvas_w, settings.canvas_h
+    side = min(source_w, source_h)
+    cam_n = settings.cam_rect or DEFAULT_CAM_RECT
+    game_n = settings.game_rect or (
+        (source_w - side) / 2 / source_w, (source_h - side) / 2 / source_h, side / source_w, side / source_h
+    )
+
+    def px(r):
+        x, y = int(round(r[0] * source_w)), int(round(r[1] * source_h))
+        w = max(2, min(source_w - x, int(round(r[2] * source_w))))
+        h = max(2, min(source_h - y, int(round(r[3] * source_h))))
+        return x, y, w, h
+
+    cam, game = px(cam_n), px(game_n)
+    cam_h = _even(cw * cam[3] / cam[2])
+    game_h = _even(cw * game[3] / game[2])
+    top = max(0, (ch - (cam_h + settings.gap + game_h)) // 2 // 2 * 2)
+    return {
+        "cam_crop": cam, "game_crop": game, "cam_h": cam_h, "game_h": game_h,
+        "cam_y": top, "game_y": top + cam_h + settings.gap,
+    }
+
+
+def webcam_filtergraph(source_w: int, source_h: int, settings: Settings, source: str = "0:v",
+                       out: str = "out", tag: str = "") -> tuple[str, str]:
+    """filter_complex for the "webcam" layout: blurred backdrop, webcam stacked over the gameplay square."""
+    g = webcam_geometry(source_w, source_h, settings)
+    cw, ch = settings.canvas_w, settings.canvas_h
+    cx, cy, cwid, chei = g["cam_crop"]
+    gx, gy, gwid, ghei = g["game_crop"]
+    graph = ";".join([
+        f"[{source}]split=3[bg{tag}][c{tag}][g{tag}]",
+        _background(settings, cw, ch, tag),
+        f"[c{tag}]crop={cwid}:{chei}:{cx}:{cy},scale={cw}:{g['cam_h']}[cam{tag}]",
+        f"[g{tag}]crop={gwid}:{ghei}:{gx}:{gy},scale={cw}:{g['game_h']}[game{tag}]",
+        f"[backdrop{tag}][cam{tag}]overlay=0:{g['cam_y']}[s{tag}]",
+        f"[s{tag}][game{tag}]overlay=0:{g['game_y']},setsar=1[{out}]",
+    ])
     return graph, out

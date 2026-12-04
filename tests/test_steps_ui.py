@@ -405,14 +405,6 @@ def test_reel_pieces_match_what_the_render_cuts():
     assert pipeline.reel_pieces(item, True) == [(119.25, 120.75), (100.0, 110.0), (115.0, 130.0)]
 
 
-def test_focus_is_linear_between_keys():
-    from src.reel_player import focus_at
-
-    keys = [(0.0, 0.2), (2.0, 0.6)]
-    assert focus_at(keys, -1) == 0.2 and focus_at(keys, 1.0) == pytest.approx(0.4) and focus_at(keys, 9) == 0.6
-    assert focus_at([], 3) == 0.5
-
-
 def _frame_image():
     from PySide6.QtGui import QColor, QImage
 
@@ -442,21 +434,6 @@ def test_bars_preview_draws_the_render_geometry(app):
     assert edge.blue() > 240 and edge.red() < 30
     bar = out.pixelColor(5, 10)                            # the blurred bar, darkened to 75 %
     assert 150 < bar.blue() < 215 and bar.red() < 60
-
-
-def test_follow_preview_crops_where_the_action_is(app):
-    from PySide6.QtCore import QRectF, QSize
-    from PySide6.QtGui import QImage, QPainter
-
-    from src import shorts
-    from src.reel_player import compose
-
-    settings = shorts.Settings(1080, 1920, 0.5, 0, 0.75, 8.0, 8, (0, 0, 0, 0))
-    out = QImage(108, 192, QImage.Format.Format_RGB32)
-    painter = QPainter(out)
-    compose(painter, QRectF(0, 0, 108, 192), _frame_image(), QSize(1920, 1080), settings, "follow", focus=0.0)
-    painter.end()
-    assert out.pixelColor(54, 96).red() < 30               # window at the far left: no stripe
 
 
 @pytest.fixture()
@@ -505,3 +482,26 @@ def test_a_rendered_reel_plays_as_the_file_and_survives_coming_back(reels):
     tab.prepare(analysis, moved)                       # the cut changed in tab 2: the file is stale
     assert not tab.clip_list.item(0).text().startswith("✅") and not tab.file_button.isEnabled()
     assert not tab.player.file_mode
+
+
+# -- webcam framing ----------------------------------------------------------------------------------
+
+
+def test_webcam_framing_dialog(app, tmp_path, monkeypatch):
+    from PySide6.QtGui import QPixmap
+    from src import steps
+
+    monkeypatch.setattr(steps, "settings_file", lambda: tmp_path / "s.ini")
+    prefs = steps.Prefs()
+    monkeypatch.setattr(steps, "grab_frame", lambda path: QPixmap(640, 360))
+    dialog = steps.FramingDialog(None, prefs, "x.mp4")
+    assert dialog.mode.findData("webcam") == 1
+    dialog.mode.setCurrentIndex(1)
+    assert dialog.opacity.isEnabled() and not dialog.zoom.isEnabled() and dialog.selector.isEnabled()
+    sel = dialog.selector
+    sel.setFixedSize(360, 200)
+    sel.set_rect((0.5, 0.25, 0.25, 0.5))
+    assert sel._px().getRect() == pytest.approx((180, 50, 90, 100))
+    assert steps.parse_rect(prefs.get("framing/cam_rect")) == pytest.approx((0.5, 0.25, 0.25, 0.5))
+    prefs.save()
+    assert steps.parse_rect(steps.Prefs().get("framing/cam_rect")) == pytest.approx((0.5, 0.25, 0.25, 0.5))

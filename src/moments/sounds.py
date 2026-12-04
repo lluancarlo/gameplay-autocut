@@ -83,3 +83,28 @@ def group(tags: dict, members: list[str]) -> tuple[np.ndarray, list[str]]:
     values = block[np.arange(n), best].astype(float)
     labels = [names[columns[b]] if v > 0 else "" for b, v in zip(best, values)]
     return values, labels
+
+
+def groups_for(cfg: dict, game: str | None) -> dict[str, list[str]]:
+    """The sound groups for one game: `cfg["games"][game]["sound_groups"]` replaces only the groups it names
+    (an empty list silences a group; it stays defined so its curve is simply flat)."""
+    over = ((cfg.get("games") or {}).get(game or "") or {}).get("sound_groups") or {}
+    return {**cfg["sound_groups"], **over}
+
+
+def density_settings(cfg: dict, game: str | None) -> dict:
+    """`sound_density` ({window_s, threshold, weight}), with the game's own override; weight 0 means off."""
+    over = ((cfg.get("games") or {}).get(game or "") or {}).get("sound_density") or {}
+    return {"window_s": 5, "threshold": 0.3, "weight": 0.0, **(cfg.get("sound_density") or {}), **over}
+
+
+def density(probs: np.ndarray, window_s: int = 5, threshold: float = 0.3) -> np.ndarray:
+    """Per second: the fraction of the `window_s` seconds around it (centred) where `probs` exceeds `threshold`.
+
+    Sustained fire scores near 1 where a single loud bang scores 1/window_s."""
+    hot = (np.asarray(probs, dtype=float) > threshold).astype(float)
+    window = max(1, int(window_s))
+    if hot.size == 0:
+        return hot
+    padded = np.pad(hot, (window // 2, window - 1 - window // 2))
+    return np.convolve(padded, np.ones(window) / window, mode="valid")

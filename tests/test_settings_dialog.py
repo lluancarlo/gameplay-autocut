@@ -29,6 +29,6 @@ def test_file_menu_and_settings_take_over_the_tabs_widgets(app):
         defaults = window.upload_tab.defaults
         assert (defaults.title_prefix, defaults.title_uppercase, defaults.description_footer) == ("[TEST]", False, "#a")
     finally:
-        window.prefs.values.update({"youtube/prefix": "[GTAVI]", "youtube/upper": True,
-                                    "youtube/footer": "#GTA6 #GTAVI #Shorts"})
+        window.prefs.values.update({"youtube/gta6/prefix": "[GTAVI]", "youtube/upper": True,
+                                    "youtube/gta6/footer": "#GTA6 #GTAVI #Shorts"})
         window.close()
