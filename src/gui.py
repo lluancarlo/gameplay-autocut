@@ -165,6 +165,15 @@ STATUS_INTERVAL_MS = 500
 # Each gauge keeps this width whether it reads 0% or 100%, so the three of them
 # stay put instead of shuffling sideways every time a digit is gained or lost.
 GAUGE_WIDTH = 96
+GAUGE_WARN, GAUGE_HOT = 50.0, 80.0          # percent: the gauge's text turns yellow, then red
+GAUGE_WARN_COLOR, GAUGE_HOT_COLOR = "#f5c518", "#ff4d4d"
+
+
+def gauge_color(value: float | None) -> str:
+    """The text colour for a gauge: "" (the theme's own, white on a dark one) below 50 %, yellow from 50, red from 80."""
+    if value is None or value < GAUGE_WARN:
+        return ""
+    return GAUGE_HOT_COLOR if value >= GAUGE_HOT else GAUGE_WARN_COLOR
 
 
 @dataclass
@@ -328,7 +337,7 @@ class MainWindow(QMainWindow):
         self.session.picks_changed.connect(self._update_tabs)
         self.select_tab.open_clip.connect(self._open_clip)
         self.shorts_tab.restart.connect(self._restart)
-        self.shorts_tab.mode_changed.connect(lambda _m: self._update_tabs())
+        self.shorts_tab.mode_changed.connect(self._shorts_mode)
 
         from .settings_dialog import SettingsDialog
 
@@ -354,8 +363,8 @@ class MainWindow(QMainWindow):
         self.tabs.setTabEnabled(self.CLIPS, loaded and not rendering)
         self.tabs.setTabEnabled(self.SELECT, loaded and not rendering)
         self.tabs.setTabEnabled(self.SHORTS, loaded and (bool(self.session.picked) or rendering))
-        # Needs no recording, only a folder of reels; not while either side is busy writing them.
-        self.tabs.setTabEnabled(self.UPLOAD, not rendering)
+        # Opens once reels have been generated in this session; not while they are being written.
+        self.tabs.setTabEnabled(self.UPLOAD, bool(self.shorts_tab.rendered) and not rendering)
 
     def about(self) -> None:
         QMessageBox.about(self, f"About {APP_NAME}",
@@ -394,7 +403,12 @@ class MainWindow(QMainWindow):
         if index == self.SHORTS and self.shorts_tab.mode != "rendering":
             self.shorts_tab.prepare(self.session.analysis, self.session.clips())
         if index == self.UPLOAD:
-            self.upload_tab.enter(self.shorts_tab.manifest())
+            self.upload_tab.enter(self.shorts_tab.manifest(), self.shorts_tab.last_rendered(), self.shorts_tab.render_count)
+
+    def _shorts_mode(self, mode: str) -> None:
+        if mode == "rendering":
+            self.upload_tab.release()          # Windows keeps a playing file locked: let go before it is rewritten
+        self._update_tabs()
 
     def _analysis_running(self, on: bool) -> None:
         self._analyzing = on
@@ -480,6 +494,8 @@ class MainWindow(QMainWindow):
         """
         label = self.gauges[key]
         label.setText(f"{caption} --" if value is None else f"{caption} {value:.0f}%")
+        color = gauge_color(value)
+        label.setStyleSheet(f"color: {color};" if color else "")
         if tip:
             label.setToolTip(tip)
 

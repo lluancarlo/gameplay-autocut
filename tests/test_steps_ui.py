@@ -480,6 +480,22 @@ def test_elements_follow_the_selected_reel_and_apply_to_all(reels):
     assert tab.player.template.title is not None
 
 
+def test_generating_keeps_the_preview_with_its_teaser_and_elements(reels):
+    tab, _analysis_, _clips, tmp = reels
+    tab.panel.add_element("teaser")
+    tab.panel.add_element("title")
+    before = (list(tab.player.reel.pieces), tab.player.reel.teaser, tab.player.template.title)
+    made = tmp / "reel.mp4"
+    made.write_bytes(b"")
+    tab._rendering = [0]
+    tab._rendered([made])
+    assert tab.preview_button.isChecked() and not tab.file_button.isChecked() and not tab.player.file_mode
+    assert tab.file_button.isEnabled()                 # the finished file is one click away
+    assert (list(tab.player.reel.pieces), tab.player.reel.teaser, tab.player.template.title) == before
+    assert tab.panel.teaser_span() is not None and tab.render_count == 1
+    assert tab.last_rendered() == made
+
+
 def test_a_rendered_reel_plays_as_the_file_and_survives_coming_back(reels):
     tab, analysis, clips, tmp = reels
     made = tmp / "reel.mp4"
@@ -487,6 +503,7 @@ def test_a_rendered_reel_plays_as_the_file_and_survives_coming_back(reels):
     tab._rendering = [0]
     tab._rendered([made])
     assert tab.clip_list.item(0).text().startswith("✅")
+    tab.file_button.click()                           # the file, when asked for
     assert tab.file_button.isChecked() and tab.player.file_mode and tab.player.source() == made
     assert (tmp / "missing_titles.txt").read_text(encoding="utf-8").startswith("reel.mp4\n  Title: Big jump")
     labels = list((tmp / "eval" / "labels").glob("*.json"))

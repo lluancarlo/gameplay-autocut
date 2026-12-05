@@ -32,3 +32,11 @@ def test_file_menu_and_settings_take_over_the_tabs_widgets(app):
         window.prefs.values.update({"youtube/gta6/prefix": "[GTAVI]", "youtube/upper": True,
                                     "youtube/gta6/footer": "#GTA6 #GTAVI #Shorts"})
         window.close()
+
+
+def test_gauge_text_turns_yellow_from_50_and_red_from_80():
+    from src.gui import gauge_color
+
+    assert [gauge_color(v) for v in (None, 0, 49.9)] == ["", "", ""]
+    assert gauge_color(50) == gauge_color(79.9) == "#f5c518"
+    assert gauge_color(80) == gauge_color(100) == "#ff4d4d"

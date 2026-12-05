@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import games, pipeline, reel_elements, shorts, video_io
+from . import games, pipeline, reel_elements, shorts, video_io, youtube
 from .reel_elements import overlay_of
 from .gui import APP_NAME, Worker, default_output, default_source, same, settings_file
 from .moments import Analysis, clock, find_moments
@@ -77,6 +77,12 @@ def _typed_title(clip, edits: dict) -> str:
     """The Title text the user typed for this cut in tab 4, or ""."""
     typed = edits.get(reel_elements.key(clip[0], clip[1]))
     return (typed.title or "") if typed else ""
+
+
+def start_description(prefs, game: str, ai: dict | None) -> str:
+    """A reel's starting description: the game's own (File > Settings) when it has one, else the AI's."""
+    own = prefs.post_field(game, "description").strip() if prefs is not None else ""
+    return own or (ai or {}).get("description", "")
 
 
 def upload_title(clip, edits: dict) -> str:
@@ -139,6 +145,19 @@ class Prefs:
 
     def get(self, key: str):
         return self.values[key]
+
+    def post_field(self, game: str, field: str) -> str:
+        """A per-game YouTube post setting: "tags", "prefix", "footer" or "description". "" without a game.
+
+        The first read registers the slot, so it starts from config/youtube.json and is kept in the .ini
+        only when changed. The first build had one global set (no game in the key): it became the gta6 set."""
+        if not game:
+            return ""
+        key = f"youtube/{game}/{field}"
+        if key not in self.values:
+            self.register(key, youtube.template_defaults(game)[field],
+                          legacy=f"youtube/{field}" if game == "gta6" and field != "description" else None)
+        return str(self.get(key))
 
     def set(self, key: str, value) -> None:
         self.values[key] = value
@@ -1649,6 +1668,7 @@ class ShortsStep(Step):
         self.fps = 30.0
         self._drag_span: tuple[float, float] | None = None       # the teaser when the bar drag began
         self._rendering: list[int] = []                         # rows the running render makes
+        self.render_count = 0                                   # renders finished in this session (tab 5 shows the latest)
         self.render_runner = JobRunner(self)
         self.render_runner.message.connect(self._message)
         self.render_runner.progress.connect(self._progress)
@@ -1957,11 +1977,10 @@ class ShortsStep(Step):
         self.bar.setValue(self.bar.maximum())
         self.status.setText(f"✅ {len(written)} reel{'s' if len(written) != 1 else ''} saved")
         self.status.setToolTip(str(self._dest()) + (f"\nAdded to the evaluation set as {learned}" if learned else ""))
+        self.render_count += 1
         self._set_mode("done")
-        current = self.clip_list.currentRow()
-        if current in self._rendering and self.file_button.isEnabled():
-            self.file_button.setChecked(True)          # straight to the file just made
-            self._show_row(current)
+        # The player stays on the Preview, with the teaser, framing and overlays the reel was set up with:
+        # the finished file is one click away ("Rendered reel") and is what tab 5 plays.
 
     def _record_picks(self, rows: list[int]) -> str | None:
         """The reels just made become labels in the evaluation set: what the AI should have ranked first."""
@@ -1990,8 +2009,9 @@ class ShortsStep(Step):
             lines.append(path.name)
             if title:
                 lines.append(f"  Title: {title}")
-            if ai.get("description"):
-                lines.append(f"  Description: {ai['description']}")
+            description = start_description(getattr(self, "prefs", None), self.analysis.game, ai)
+            if description:
+                lines.append(f"  Description: {description}")
             lines.append("")
         target = made[0][0].parent / f"{self.analysis.path.stem}_titles.txt"
         try:
@@ -2001,13 +2021,20 @@ class ShortsStep(Step):
         # The same, as the manifest tab 5 uploads from.
         from . import youtube
 
-        rendered = [(self.rendered[c[:2]], c[0], c[1], upload_title(c, edits), (c[4] or {}).get("description", ""))
+        rendered = [(self.rendered[c[:2]], c[0], c[1], upload_title(c, edits), start_description(getattr(self, "prefs", None), self.analysis.game, c[4] or {}))
                     for c in self.clips if c[:2] in self.rendered]
         typed = {self.rendered[c[:2]].name for c in self.clips if c[:2] in self.rendered and _typed_title(c, edits)}
         try:   # in the folder of the latest render: the one manifest() hands tab 5
             youtube.record_render(made[-1][0].parent, self.analysis.path, self.analysis.game, rendered, retitled=typed)
         except OSError:
             pass
+
+    def last_rendered(self) -> Path | None:
+        """The reel tab 5 opens on: the one picked in the list if it was rendered, else the latest rendered."""
+        cut = self._cut(self.clip_list.currentRow())
+        if cut is not None and cut in self.rendered:
+            return self.rendered[cut]
+        return list(self.rendered.values())[-1] if self.rendered else None
 
     def manifest(self) -> Path | None:
         """The _shorts.json of the recording rendered in this session, for tab 5 to open."""

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
 )
 
+from . import games
 from .steps import AnalyzeTab, Prefs, ShortsStep
 from .upload_tab import UploadTab
 
@@ -46,7 +47,7 @@ class SettingsDialog(QDialog):
             row.addWidget(button)
         layout.addWidget(box)
 
-        box = QGroupBox("YouTube posts")
+        self.posts_box = box = QGroupBox("YouTube posts")
         form = QFormLayout(box)
         form.addRow("Tags", upload.tags_edit)
         self.prefix = upload.prefix_edit
@@ -57,7 +58,10 @@ class SettingsDialog(QDialog):
         form.addRow("", self.upper)
         self.footer = upload.footer_edit
         form.addRow("Description footer", self.footer)
-        note = QLabel("Titles are posted as: prefix, your title, then as many hashtags from the tags as fit in 100 characters.")
+        self.game_description = upload.game_description_edit
+        form.addRow("Description", self.game_description)
+        note = QLabel("Titles are posted as: prefix, your title, then as many hashtags from the tags as fit in 100 characters. "
+                      "Description: the same text starts every reel of this game (empty: the AI's own); the footer follows it.")
         note.setWordWrap(True)
         note.setStyleSheet("color: #6f6f6f;")
         form.addRow("", note)
@@ -74,3 +78,5 @@ class SettingsDialog(QDialog):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.upload.refresh_account()
+        game = games.get(self.upload.game).name if self.upload.game else ""
+        self.posts_box.setTitle(f"YouTube posts · {game}" if game else "YouTube posts (pick a game in tab 1)")

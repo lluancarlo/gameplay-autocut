@@ -13,10 +13,10 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QDate, QDateTime, QEvent, QObject, Qt, QTime, QTimer, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QDate, Qt, QTime, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDateEdit, QDateTimeEdit, QFileDialog, QFormLayout, QHBoxLayout,
+    QAbstractItemView, QDateEdit, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableWidget,
     QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
 )
@@ -28,21 +28,12 @@ from .steps import JobRunner, Prefs, Step, _elastic, _flag, _primary, _title
 
 FIRST, FILE, TITLE, WHEN, STATUS = range(5)
 DAY_FORMAT = "ddd dd MMM yyyy"
-UNSCHEDULED = QDateTime(QDate(2000, 1, 1), QTime(0, 0))   # the date box's "no date" value
-
-
-class _OpenOnToday(QObject):
-    """A short with no date shows its calendar on this month, not on the box's "no date" January 2000."""
-
-    def __init__(self, edit: QDateTimeEdit) -> None:
-        super().__init__(edit)
-        self.edit = edit
-
-    def eventFilter(self, calendar, event) -> bool:
-        if event.type() == QEvent.Type.Show and self.edit.dateTime() == UNSCHEDULED:
-            today = QDate.currentDate()
-            calendar.setCurrentPage(today.year(), today.month())
-        return False
+BUTTON_STYLE = ("QPushButton {{ background: {bg}; color: white; border: 1px solid {border}; border-radius: 4px; "
+                "padding: 5px 20px; font-weight: bold; }} QPushButton:hover {{ background: {hover}; }} "
+                "QPushButton:disabled {{ background: palette(midlight); color: palette(mid); "
+                "border: 1px solid palette(mid); }}")
+SAVE_STYLE = BUTTON_STYLE.format(bg="#1b5e20", border="#0f3d14", hover="#236b28")        # dark green
+DISCARD_STYLE = BUTTON_STYLE.format(bg="#8e1b1b", border="#5c1010", hover="#a02222")     # dark red
 
 
 def _when_text(short: youtube.Short) -> str:
@@ -75,6 +66,9 @@ class UploadTab(Step):
         self._error_kind: type | None = None
         self._filling = False
         self._offered: Path | None = None          # the render manifest tab 4 last handed over
+        self._seen_render = 0                      # tab 4's render count when this tab last looked
+        self._shown_row = -1                       # the row whose properties are in the editor
+        self._released = False                     # the player was emptied for a render and not refilled yet
         self._fps: dict[Path, float] = {}
         self._sign_in_cancel: video_io.Canceller | None = None
         self.runner = JobRunner(self)
@@ -125,7 +119,7 @@ class UploadTab(Step):
         right.addLayout(open_row)
 
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["", "Video", "Title", "Goes public", "Status"])
+        self.table.setHorizontalHeaderLabels(["", "Video", "Title", "Day / hour", "Status"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -139,17 +133,22 @@ class UploadTab(Step):
             header.setSectionResizeMode(column, mode)
         self.table.setColumnWidth(FILE, 140)
         self.table.setToolTip("Tick the shorts to upload. Click one to watch it and edit it below.")
-        self.table.currentCellChanged.connect(lambda row, *_: self._row_changed(row))
+        self.table.currentCellChanged.connect(self._cell_changed)
         self.table.itemChanged.connect(self._item_changed)
         right.addWidget(self.table, 1)
 
-        # -- the short picked in the table
-        self.editor = QWidget()
-        form = QFormLayout(self.editor)
+        # -- the short picked in the table: its properties, kept or dropped together with Save / Discard
+        self.editor = QFrame()
+        self.editor.setObjectName("properties")
+        self.editor.setStyleSheet("QFrame#properties { background: palette(alternate-base); "
+                                  "border: 1px solid palette(mid); border-radius: 6px; }")
+        box = QVBoxLayout(self.editor)
+        box.setContentsMargins(12, 10, 12, 10)
+        form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
         title_row = QHBoxLayout()
         self.title_edit = QLineEdit()
-        self.title_edit.textEdited.connect(self._title_edited)
+        self.title_edit.textEdited.connect(self._props_edited)
         title_row.addWidget(self.title_edit, 1)
         self.title_count = QLabel()
         self.title_count.setMinimumWidth(52)
@@ -162,7 +161,7 @@ class UploadTab(Step):
         form.addRow("Posted as", self.posted_label)
         self.description_edit = QPlainTextEdit()
         self.description_edit.setFixedHeight(72)
-        self.description_edit.textChanged.connect(self._description_edited)
+        self.description_edit.textChanged.connect(self._props_edited)
         form.addRow("Description", self.description_edit)
         self.footer_label = _elastic(QLabel())
         self.footer_label.setToolTip("Added under every description (File → Settings)")
@@ -170,15 +169,19 @@ class UploadTab(Step):
         form.addRow("", self.footer_label)
         self._show_footer()
         when_row = QHBoxLayout()
-        self.when_edit = QDateTimeEdit()
-        self.when_edit.setCalendarPopup(True)
-        self.when_edit.setDisplayFormat(DAY_FORMAT + "  HH:mm")
-        self.when_edit.setMinimumDateTime(UNSCHEDULED)
-        self.when_edit.setSpecialValueText("Not scheduled: press Schedule, or pick a date")
-        self.when_edit.dateTimeChanged.connect(self._when_edited)
-        self._calendar_opener = _OpenOnToday(self.when_edit)
-        self.when_edit.calendarWidget().installEventFilter(self._calendar_opener)
-        when_row.addWidget(self.when_edit)
+        self.day_edit = QDateEdit()
+        self.day_edit.setCalendarPopup(True)
+        self.day_edit.setDisplayFormat(DAY_FORMAT)
+        self.day_edit.setDate(QDate.currentDate())
+        self.day_edit.setToolTip("The day this short is published")
+        self.day_edit.dateChanged.connect(self._props_edited)
+        when_row.addWidget(self.day_edit)
+        when_row.addWidget(QLabel("at"))
+        self.hour_edit = QTimeEdit()
+        self.hour_edit.setDisplayFormat("HH:mm")
+        self.hour_edit.setToolTip("The hour this short is published (your local time)")
+        self.hour_edit.timeChanged.connect(self._props_edited)
+        when_row.addWidget(self.hour_edit)
         when_row.addStretch(1)
         self.locate_button = QPushButton("Locate video…")
         self.locate_button.setToolTip("The file was renamed or moved after the render: point to it")
@@ -189,30 +192,22 @@ class UploadTab(Step):
                                       "YouTube's API cannot")
         self.studio_button.clicked.connect(self._open_studio)
         when_row.addWidget(self.studio_button)
-        form.addRow("Goes public", when_row)
+        form.addRow("Day / hour", when_row)
+        box.addLayout(form)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        self.save_button = QPushButton("Save")
+        self.save_button.setStyleSheet(SAVE_STYLE)
+        self.save_button.setToolTip("Keep the changes to this short's title, description, day and hour")
+        self.save_button.clicked.connect(self._save_props)
+        actions.addWidget(self.save_button)
+        self.discard_button = QPushButton("Discard")
+        self.discard_button.setStyleSheet(DISCARD_STYLE)
+        self.discard_button.setToolTip("Put back what was last saved")
+        self.discard_button.clicked.connect(self._discard_props)
+        actions.addWidget(self.discard_button)
+        box.addLayout(actions)
         right.addWidget(self.editor)
-
-        # -- the schedule, for every ticked short not yet uploaded
-        plan = QHBoxLayout()
-        plan.addWidget(QLabel("One a day from"))
-        self.first_edit = QDateEdit()
-        self.first_edit.setCalendarPopup(True)
-        self.first_edit.setDisplayFormat(DAY_FORMAT)
-        self.first_edit.setDate(QDate.currentDate())        # not the widget's own January 2000, even before a list opens
-        plan.addWidget(self.first_edit)
-        plan.addWidget(QLabel("at"))
-        self.time_edit = QTimeEdit()
-        self.time_edit.setDisplayFormat("HH:mm")
-        at = youtube.parse_time(prefs.get("youtube/time")) or self.defaults.publish_time
-        self.time_edit.setTime(QTime(at.hour, at.minute))
-        self.time_edit.timeChanged.connect(lambda t: prefs.set("youtube/time", t.toString("HH:mm")))
-        plan.addWidget(self.time_edit)
-        self.schedule_button = QPushButton("Schedule")
-        self.schedule_button.setToolTip("Give the ticked shorts not uploaded yet one day each, in list order")
-        self.schedule_button.clicked.connect(self._schedule)
-        plan.addWidget(self.schedule_button)
-        plan.addStretch(1)
-        right.addLayout(plan)
 
         # the same for every short; shown in File > Settings
         self.tags_edit = QLineEdit(self._template("tags"))
@@ -224,7 +219,14 @@ class UploadTab(Step):
         self.footer_edit = QLineEdit(self._template("footer"))
         self.footer_edit.setToolTip("Added under every description, e.g. #GTA6 #GTAVI #Shorts. Empty for none.")
         self.footer_edit.textChanged.connect(lambda t: self._template_edited("footer", t))
-        for edit in (self.tags_edit, self.prefix_edit, self.footer_edit):
+        self.game_description_edit = QPlainTextEdit(self._template("description"))
+        self.game_description_edit.setFixedHeight(80)
+        self.game_description_edit.setPlaceholderText("Empty: each reel keeps the description the AI wrote for it")
+        self.game_description_edit.setToolTip("The starting description of every reel of this game (a reel can still "
+                                              "be edited in tab 5). Used when the reel is generated.")
+        self.game_description_edit.textChanged.connect(
+            lambda: self._template_edited("description", self.game_description_edit.toPlainText()))
+        for edit in (self.tags_edit, self.prefix_edit, self.footer_edit, self.game_description_edit):
             edit.setEnabled(bool(self.game))
 
         self.bar = QProgressBar()
@@ -308,14 +310,7 @@ class UploadTab(Step):
     # -- the post template (tags, title prefix, description footer): one set per game, "" without a game
 
     def _template(self, field: str) -> str:
-        if not self.game:
-            return ""
-        key = f"youtube/{self.game}/{field}"
-        if key not in self.prefs.values:
-            # the first build had one global set: it becomes the gta6 set
-            self.prefs.register(key, youtube.template_defaults(self.game)[field],
-                                legacy=f"youtube/{field}" if self.game == "gta6" else None)
-        return str(self.prefs.get(key))
+        return self.prefs.post_field(self.game, field)
 
     def _template_edited(self, field: str, text: str) -> None:
         if self.game:
@@ -329,6 +324,9 @@ class UploadTab(Step):
         for edit, field in ((self.tags_edit, "tags"), (self.prefix_edit, "prefix"), (self.footer_edit, "footer")):
             edit.setEnabled(bool(self.game))
             edit.setText(self._template(field))
+        self.game_description_edit.setEnabled(bool(self.game))
+        if self.game_description_edit.toPlainText() != self._template("description"):
+            self.game_description_edit.setPlainText(self._template("description"))
         self.apply_defaults()
 
     def refresh_account(self) -> None:
@@ -399,16 +397,68 @@ class UploadTab(Step):
 
     # -- the manifest
 
-    def enter(self, rendered: Path | None) -> None:
-        """The window came to this tab: show the reels just rendered, or re-read the list for new ones."""
+    def release(self) -> None:
+        """Let go of the video being previewed (Windows keeps a playing file locked, and tab 4 is about to rewrite it)."""
+        self._released = True
+        self.player.clear("Rendering…")
+
+    def enter(self, rendered: Path | None, focus: Path | None = None, render_count: int = 0) -> None:
+        """The window came to this tab: show the reels just rendered, or re-read the list for new ones.
+
+        `focus` is the reel tab 4 was on; after a new render the list opens on it, playing the file that
+        will be sent."""
         if self.runner.busy():
             return
+        fresh = render_count != self._seen_render
+        self._seen_render = render_count
         if rendered is not None and rendered != self._offered:
             self._offered = rendered                  # a new render: show it, once
             if self.manifest is None or rendered != self.manifest.path:
                 self.open_manifest(rendered)
+                self._focus(focus)
                 return
         self._save_now()                              # picks up shorts tab 4 added to the open file
+        if fresh:
+            self._focus(focus)
+        if self._released:                            # a cancelled or failed render left the player empty
+            self._preview(self._short(self._shown_row))
+
+    def _focus(self, file: Path | None) -> None:
+        """Select the short whose video is `file` and show it (again: a render may have rewritten it)."""
+        if self.manifest is None or not self.table.rowCount():
+            return
+        row = self.table.currentRow()
+        if file is not None:
+            wanted = Path(file).resolve()
+            for index, short in enumerate(self.manifest.shorts):
+                if self.manifest.file(short).resolve() == wanted:
+                    row = index
+                    break
+        row = row if 0 <= row < self.table.rowCount() else 0
+        if row == self._shown_row:                      # the same short: its file may be new, its draft stays
+            self._preview(self._short(row))
+            return
+        if self._settle_draft(self._shown_row):
+            self._select(row)
+
+    def _select(self, row: int, keep: tuple[str, str, str] | None = None) -> None:
+        """Make `row` the current one and show it, whatever was current before. `keep`: an unsaved draft
+        (title, description, "YYYY-MM-DDTHH:MM") to put back into the editor over the stored values."""
+        self.table.blockSignals(True)
+        self.table.setCurrentCell(row, TITLE)
+        self.table.blockSignals(False)
+        self._row_changed(row)
+        if keep is not None and not (self._short(row) or youtube.Short("")).uploaded:
+            title, description, when = keep
+            self._filling = True
+            self.title_edit.setText(title)
+            self.description_edit.setPlainText(description)
+            at = datetime.strptime(when, "%Y-%m-%dT%H:%M")
+            self.day_edit.setDate(QDate(at.year, at.month, at.day))
+            self.hour_edit.setTime(QTime(at.hour, at.minute))
+            self._filling = False
+            self._count_title()
+            self._refresh_props()
 
     def _browse_manifest(self) -> None:
         start = self.manifest.folder if self.manifest else Path(str(self.prefs.get("app/dest")))
@@ -419,6 +469,8 @@ class UploadTab(Step):
             self.open_manifest(Path(chosen))
 
     def open_manifest(self, path: Path) -> None:
+        if not self._settle_draft(self._shown_row):
+            return
         self._save_now()                              # first: it may be the file about to be read
         try:
             manifest = youtube.Manifest.load(path)
@@ -429,12 +481,12 @@ class UploadTab(Step):
         self.manifest_edit.setText(str(manifest.path))
         self.prefs.set("youtube/manifest", str(manifest.path))
         self.player.clear("Pick a short")
+        self._assign_days()
         self._fill()
-        self.first_edit.setDate(self._first_free_day())
         if self.table.rowCount():
-            self.table.setCurrentCell(0, TITLE)
+            self._select(0)
 
-    def _first_free_day(self) -> QDate:
+    def _first_free_day(self) -> date:
         """Today, or the day after the last short scheduled (this list or any batch before it)."""
         day = date.today()
         last = [s.when().date() for s in (self.manifest.shorts if self.manifest else []) if s.uploaded and s.when()]
@@ -446,11 +498,34 @@ class UploadTab(Step):
             pass
         if last:
             day = max(day, max(last) + timedelta(days=1))
-        return QDate(day.year, day.month, day.day)
+        return day
+
+    def _default_hour(self):
+        return youtube.parse_time(str(self.prefs.get("youtube/time"))) or self.defaults.publish_time
+
+    def _assign_days(self) -> None:
+        """A short with no day yet gets the next free one, at the usual hour (change it in the editor)."""
+        if self.manifest is None:
+            return
+        pending = [s for s in self.manifest.shorts if not s.uploaded and s.when() is None]
+        if not pending:
+            return
+        taken = {s.when().date() for s in self.manifest.shorts if s.when()}
+        day, at = self._first_free_day(), self._default_hour()
+        for short in pending:
+            while day in taken:
+                day += timedelta(days=1)
+            short.publish_at = datetime.combine(day, at).strftime("%Y-%m-%dT%H:%M")
+            taken.add(day)
+        try:
+            self.manifest.save()
+        except OSError:
+            pass
 
     def _fill(self, keep: dict[str, bool] | None = None) -> None:
         """The table from the manifest. `keep`: tick states by short, from before a reload."""
         self._filling = True
+        self._shown_row = -1
         keep = keep or {}
         shorts = self.manifest.shorts if self.manifest else []
         self.table.setRowCount(len(shorts))
@@ -496,24 +571,42 @@ class UploadTab(Step):
             status.setToolTip("\n".join(found))
         self._filling = filling
 
+    def _cell_changed(self, row: int, _column: int, previous: int, _previous_column: int) -> None:
+        if self._filling or row == previous:            # (a click on another column of the same row)
+            return
+        if not self._settle_draft(previous):
+            self.table.blockSignals(True)               # Cancel: stay on the short being edited
+            self.table.setCurrentCell(previous, TITLE)
+            self.table.blockSignals(False)
+            return
+        self._row_changed(row)
+
+    def _stored_when(self, short: youtube.Short) -> datetime:
+        return short.when() or datetime.combine(date.today(), self._default_hour())
+
     def _row_changed(self, row: int) -> None:
+        """Show short `row`: its properties in the editor (nothing unsaved) and its video in the player."""
         short = self._short(row)
+        self._shown_row = row if short is not None else -1
         self._filling = True
         self.title_edit.setText(short.title if short else "")
         self.description_edit.setPlainText(short.description if short else "")
-        when = short.when() if short else None
-        if when is None:
-            self.when_edit.setDateTime(UNSCHEDULED)
-        else:
-            self.when_edit.setDateTime(QDateTime(QDate(when.year, when.month, when.day),
-                                                 QTime(when.hour, when.minute)))
+        when = self._stored_when(short) if short else datetime.combine(date.today(), self._default_hour())
+        self.day_edit.setDate(QDate(when.year, when.month, when.day))
+        self.hour_edit.setTime(QTime(when.hour, when.minute))
         self._filling = False
         self._count_title()
         locked = short is None or short.uploaded or self.runner.busy()
-        for widget in (self.title_edit, self.description_edit, self.when_edit):
+        for widget in (self.title_edit, self.description_edit, self.day_edit, self.hour_edit):
             widget.setReadOnly(locked)
         self.locate_button.setEnabled(short is not None and not short.uploaded and not self.runner.busy())
         self.studio_button.setEnabled(bool(short and short.uploaded))
+        self._refresh_props()
+        self._preview(short)
+
+    def _preview(self, short: youtube.Short | None) -> None:
+        """Play the short's rendered file as it is: that is what goes to YouTube."""
+        self._released = False
         if short is None:
             return
         file = self.manifest.file(short)
@@ -526,6 +619,63 @@ class UploadTab(Step):
             self.player.show_file(file, self._fps[file], play=False)
         else:
             self.player.clear(f"{file.name}\nnot found: renamed or moved?\nLocate video…")
+
+    # -- the properties: edited freely, kept with Save, dropped with Discard
+
+    def _draft(self) -> tuple[str, str, str]:
+        return (self.title_edit.text(), self.description_edit.toPlainText(),
+                f"{self.day_edit.date().toString('yyyy-MM-dd')}T{self.hour_edit.time().toString('HH:mm')}")
+
+    def _stored(self, short: youtube.Short) -> tuple[str, str, str]:
+        return short.title, short.description, self._stored_when(short).strftime("%Y-%m-%dT%H:%M")
+
+    def _dirty(self) -> bool:
+        short = self._short(self._shown_row)
+        return short is not None and not short.uploaded and self._draft() != self._stored(short)
+
+    def _refresh_props(self) -> None:
+        dirty = self._dirty() and not self.runner.busy()
+        self.save_button.setEnabled(dirty)
+        self.discard_button.setEnabled(dirty)
+
+    def _props_edited(self, *_ignored) -> None:
+        if self._filling:
+            return
+        self._count_title()
+        self._refresh_props()
+
+    def _save_props(self) -> bool:
+        short = self._short(self._shown_row)
+        if short is None or short.uploaded:
+            return True
+        short.title, short.description, short.publish_at = self._draft()
+        self._show_short(self._shown_row)
+        self._refresh_props()
+        self._refresh_go()
+        if not self._save_now():
+            return False
+        self.status.setText("Saved.")
+        return True
+
+    def _discard_props(self) -> None:
+        self._row_changed(self._shown_row)
+        self.status.setText("Changes discarded.")
+
+    def _settle_draft(self, row: int) -> bool:
+        """Before the editor leaves short `row` (or an upload starts): offer to keep unsaved changes.
+        False when the user cancelled."""
+        if row != self._shown_row or not self._dirty():
+            return True
+        answer = QMessageBox.question(
+            self, APP_NAME, "This short has changes that are not saved.",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save)
+        if answer == QMessageBox.StandardButton.Cancel:
+            return False
+        if answer == QMessageBox.StandardButton.Save:
+            return self._save_props()
+        self._row_changed(self._shown_row)               # Discard: the editor shows what is stored again
+        return True
 
     def _item_changed(self, item: QTableWidgetItem) -> None:
         if not self._filling and item.column() == FIRST:
@@ -545,29 +695,6 @@ class UploadTab(Step):
         self.posted_label.setText(youtube.full_title(title, d.title_prefix, self._tags(), d.title_uppercase)
                                   if title.strip() else "")
 
-    def _title_edited(self, text: str) -> None:
-        self._count_title()
-        self._edit(lambda s: setattr(s, "title", text))
-
-    def _description_edited(self) -> None:
-        if not self._filling:
-            self._edit(lambda s: setattr(s, "description", self.description_edit.toPlainText()))
-
-    def _when_edited(self, value: QDateTime) -> None:
-        if not self._filling:
-            text = None if value == UNSCHEDULED else value.toString("yyyy-MM-ddTHH:mm")
-            self._edit(lambda s: setattr(s, "publish_at", text))
-
-    def _edit(self, change) -> None:
-        row = self.table.currentRow()
-        short = self._short(row)
-        if self._filling or short is None or short.uploaded:
-            return
-        change(short)
-        self._show_short(row)
-        self._refresh_go()
-        self._save_timer.start()
-
     def _tags(self) -> list[str]:
         return youtube.split_tags(self.tags_edit.text())
 
@@ -582,23 +709,6 @@ class UploadTab(Step):
             self._show_short(row)
         self._count_title()
         self._refresh_go()
-
-    def _schedule(self) -> None:
-        if self.manifest is None:
-            return
-        rows = [r for r in self._ticked() if not self.manifest.shorts[r].uploaded]
-        first = self.first_edit.date().toPython()
-        at = self.time_edit.time().toPython()
-        for row, when in zip(rows, youtube.schedule(len(rows), first, at)):
-            self.manifest.shorts[row].publish_at = when.strftime("%Y-%m-%dT%H:%M")
-            self._show_short(row)
-        self._row_changed(self.table.currentRow())
-        self._refresh_go()
-        self._save_now()
-        if rows:
-            self.status.setText(f"{len(rows)} short{'s' if len(rows) != 1 else ''} scheduled, "
-                                f"{first:%a %d %b} to {(first + timedelta(days=len(rows) - 1)):%a %d %b} "
-                                f"at {at:%H:%M}")
 
     def _locate(self) -> None:
         short = self._short(self.table.currentRow())
@@ -624,12 +734,17 @@ class UploadTab(Step):
             self.status.setText(f"⚠ Could not save {self.manifest.path.name}: {error}")
             return False
         if added and not self.runner.busy():      # tab 4 rendered more since this list was read
+            self._assign_days()
             keep = {self.manifest.shorts[r].key: self.table.item(r, FIRST).checkState() == Qt.CheckState.Checked
                     for r in range(self.table.rowCount())}
             row = self.table.currentRow()
+            shown = self._short(self._shown_row)
+            draft = self._draft() if self._dirty() else None
+            key = shown.key if shown is not None else None
             self._fill(keep)
             if 0 <= row < self.table.rowCount():
-                self.table.setCurrentCell(row, TITLE)
+                same = key is not None and self.manifest.shorts[row].key == key
+                self._select(row, draft if same else None)
         return True
 
     def _save_now(self) -> bool:
@@ -660,15 +775,16 @@ class UploadTab(Step):
         n = len(self._to_upload())
         self.go_button.setText(f"Upload {n} short{'s' if n != 1 else ''}" if n else "Upload")
         self.go_button.setEnabled(n > 0 and not self.runner.busy())
-        self.schedule_button.setEnabled(n > 0 and not self.runner.busy())
 
     def _defaults_now(self) -> youtube.Defaults:
         d = self.defaults
-        return dataclasses.replace(d, tags=self._tags(), publish_time=self.time_edit.time().toPython())
+        return dataclasses.replace(d, tags=self._tags())
 
     def _upload(self) -> None:
         rows = self._to_upload()
         if self.manifest is None or not rows:
+            return
+        if not self._settle_draft(self._shown_row):      # what the editor shows is what goes up
             return
         self._save_now()
         tags, defaults = self._tags(), self._defaults_now()
@@ -747,7 +863,6 @@ class UploadTab(Step):
         self.status.setToolTip("Each one goes public on its date. Open in Studio (select it in the list) "
                                "to set the game title.")
         self._set_uploading(False)
-        self.first_edit.setDate(self._first_free_day())
 
     def _upload_failed(self, error: str) -> None:
         done = sum(1 for r in self._uploading if self.manifest and self.manifest.shorts[r].uploaded)
@@ -777,8 +892,7 @@ class UploadTab(Step):
         self.cancel_button.setVisible(on)
         self.cancel_button.setEnabled(on)
         self.go_button.setVisible(not on)
-        for widget in (self.open_button, self.first_edit,
-                       self.time_edit, self.table, self.schedule_button, self.locate_button):
+        for widget in (self.open_button, self.table, self.locate_button):
             widget.setEnabled(not on)
         self.tags_edit.setEnabled(not on and bool(self.game))
         self._show_account()

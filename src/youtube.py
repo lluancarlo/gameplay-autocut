@@ -92,7 +92,7 @@ class Defaults:
 
 
 def template_defaults(game_id: str) -> dict[str, str]:
-    """The starting tags, title prefix and description footer of a game: gta6 from the top of
+    """The starting tags, title prefix, description footer and description of a game: gta6 from the top of
     config/youtube.json, another game from its entry under "games", else empty."""
     try:
         raw = config.load("youtube")
@@ -101,7 +101,7 @@ def template_defaults(game_id: str) -> dict[str, str]:
     if game_id != "gta6":
         raw = raw.get("games", {}).get(game_id, {})
     return {"tags": ",".join(raw.get("tags", [])), "prefix": str(raw.get("title_prefix") or ""),
-            "footer": str(raw.get("description_footer") or "")}
+            "footer": str(raw.get("description_footer") or ""), "description": str(raw.get("description") or "")}
 
 
 def parse_time(text: str) -> time | None:

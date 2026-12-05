@@ -44,13 +44,14 @@ The window has five tabs:
    step 2, with only menus (pause, map) taken out. The
    sound is levelled for the platforms, and the game ducks under your mic. A `_titles.txt` and a
    `_shorts.json` are written next to them: titles and descriptions, ready to paste or to upload.
-5. **Upload**: opens a `_shorts.json`, lets you edit each title, description and
-   date, schedules them one a day at 18:00 and uploads them to your channel
+5. **Upload**: opens once reels are generated. It plays the reel exactly as it will be sent;
+   each reel's title, description, day and hour are edited in one box (Save / Discard), and
+   the reels are uploaded to your channel, one a day by default
    (see [Upload to YouTube](#upload-to-youtube-tab-5)).
 
 **File → Settings** holds what you set once: the language and minimum AI score, the folder
 the reels are saved to, the YouTube account (client file, Connect, Sign out), and how titles and
-descriptions are posted (tags, title prefix, capitals, description footer). **File → Exit** quits.
+descriptions are posted (tags, title prefix, capitals, a description that starts every reel of the game, description footer). **File → Exit** quits.
 
 Your voice is detected automatically, whether it is on its own audio track or
 mixed with the game. Say **"clipar agora"** while playing and the moment you just
