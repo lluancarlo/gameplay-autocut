@@ -30,14 +30,6 @@ class SettingsDialog(QDialog):
         form.addRow("Min AI score", analyze.min_ai)
         layout.addWidget(box)
 
-        box = QGroupBox("Reels")
-        form = QFormLayout(box)
-        row = QHBoxLayout()
-        row.addWidget(shorts.dest_edit, 1)
-        row.addWidget(shorts.browse_button)
-        form.addRow("Save to", row)
-        layout.addWidget(box)
-
         box = QGroupBox("YouTube account")
         row = QHBoxLayout(box)
         self.account_label = QLabel()

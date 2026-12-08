@@ -13,7 +13,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import config
+from . import config, library
 
 CANVAS_W, CANVAS_H = 1080, 1920
 TEASER_DEFAULT_S = 1.5       # the automatic teaser: the best moment +- 0.75 s
@@ -88,7 +88,7 @@ def key(start: float, end: float) -> str:
 
 
 def sidecar(recording: Path) -> Path:
-    return recording.with_name(recording.stem + "_reels.json")
+    return library.folder(recording) / "reels.json"
 
 
 def load_edits(recording: Path) -> dict[str, ReelEdits]:
@@ -128,6 +128,7 @@ def save_edits(recording: Path, edits: dict[str, ReelEdits]) -> None:
             for k, e in edits.items() if not is_blank(e)}
     path = sidecar(recording)
     if data:
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=1), encoding="utf-8")
     else:
         path.unlink(missing_ok=True)

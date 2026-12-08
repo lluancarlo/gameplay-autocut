@@ -10,6 +10,8 @@ publish/
 *.manifest
 
 # Downloaded models and analysis caches.
+/cache/
+/publish-keep/
 GameplayAutoCut-data/
 VVideo-data/
 

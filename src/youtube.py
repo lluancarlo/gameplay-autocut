@@ -9,7 +9,7 @@ Three parts, none of them touching Qt (the tab in upload_tab.py runs them on a w
   `<recording>_titles.txt` opens too and is saved as a manifest from then on.
 
 * Sign-in. OAuth for an installed app: the user's own Google Cloud project, whose
-  client_secret.json is copied into GameplayAutoCut-data/youtube/ with the token beside it. While
+  client_secret.json is copied into cache/account/ with the token beside it. While
   that project is in "Testing", Google ends the sign-in after 7 days; `credentials()` then raises
   NotConnected and the tab offers to reconnect.
 
@@ -37,11 +37,12 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import config
+from . import config, library
 
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
-          "https://www.googleapis.com/auth/youtube.readonly"]
-FOLDER = config.DATA_DIR / "youtube"
+          "https://www.googleapis.com/auth/youtube.readonly",
+          "https://www.googleapis.com/auth/yt-analytics.readonly"]      # tab 6, the channel's reports
+FOLDER = config.DATA_DIR / "account"
 CLIENT_FILE = FOLDER / "client_secret.json"
 TOKEN_FILE = FOLDER / "token.json"
 
@@ -135,6 +136,7 @@ class Short:
     uploaded_at: str | None = None
     published_at: str | None = None   # the UTC time YouTube was told
     rendered_as: str | None = None    # the name tab 4 gave it; stays when the file is renamed
+    made: dict | None = None          # how tab 4 rendered it (history.made)
 
     @property
     def key(self) -> str:
@@ -213,6 +215,9 @@ class Manifest:
                 elif theirs.uploaded and not ours.uploaded:
                     ours.video_id, ours.uploaded_at = theirs.video_id, theirs.uploaded_at
                     ours.published_at = theirs.published_at
+                if ours is not None and theirs.made and (
+                        not ours.made or theirs.made.get("at", "") > ours.made.get("at", "")):
+                    ours.made = theirs.made              # tab 4 rendered it again since this list was read
             self.source, self.game = self.source or on_disk.source, self.game or on_disk.game
         data = {"_note": "Written by Gameplay AutoCut: tab 4 adds the shorts it renders, tab 5 their "
                          "YouTube upload. Titles, descriptions and dates may be edited in either place.",
@@ -271,16 +276,23 @@ def read_titles(path: Path) -> list[Short]:
 
 
 def manifest_path(folder: Path, source: Path) -> Path:
-    return Path(folder) / f"{Path(source).stem}{MANIFEST_SUFFIX}"
+    folder = Path(folder)
+    if folder.parent.parent == library.videos_dir():      # one recording's own folder: keep its list
+        found = sorted(folder.glob(f"*{MANIFEST_SUFFIX}"))     # even if the recording was renamed since
+        if found:
+            return found[0]
+    return folder / f"{Path(source).stem}{MANIFEST_SUFFIX}"
 
 
 def record_render(folder: Path, source: Path, game: str,
-                  made: list[tuple[Path, float, float, str, str]], retitled: set[str] = frozenset()) -> Path:
+                  made: list[tuple[Path, float, float, str, str]], retitled: set[str] = frozenset(),
+                  how: dict[str, dict] | None = None) -> Path:
     """Tab 4 rendered these (file, start, end, title, description): add them to the recording's manifest.
 
     A file already listed keeps its edited title, description, date and upload; only its cut is
     refreshed -- except the title of a file named in `retitled` (its Title text was typed in tab 4: the
-    newer word). Shorts listed before and not rendered now stay, in recording order.
+    newer word). `how` says how the files just rendered were made, by file name;
+    one already uploaded keeps the record of what went up. Shorts listed before and not rendered now stay, in recording order.
     """
     folder = Path(folder)
     path = manifest_path(folder, source)
@@ -296,6 +308,8 @@ def record_render(folder: Path, source: Path, game: str,
             manifest.shorts.append(short)
             listed[file.name] = short
         short.start, short.end = round(start, 2), round(end, 2)
+        if how and file.name in how and not short.uploaded:
+            short.made = how[file.name]
         if file.name in retitled:
             short.title = title
     manifest.shorts.sort(key=lambda s: (s.start is None, s.start or 0.0))
@@ -448,7 +462,9 @@ def credentials():
     if not TOKEN_FILE.is_file():
         raise NotConnected("Not connected to YouTube.")
     try:
-        creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
+        # With the scopes it was given, not SCOPES: asking a refresh for more than that fails, and a
+        # sign-in from before the reports must keep uploading.
+        creds = Credentials.from_authorized_user_file(str(TOKEN_FILE))
     except (OSError, ValueError) as error:
         raise NotConnected(f"The saved sign-in could not be read: {error}") from error
     if not creds.valid:
@@ -461,6 +477,10 @@ def credentials():
                                "Connect again.") from error
         _save_token(creds)
     return creds
+
+
+def can_read_reports(creds) -> bool:
+    return SCOPES[-1] in (creds.scopes or [])
 
 
 def connect(cancelled: Callable[[], bool] = lambda: False):

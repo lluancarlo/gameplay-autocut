@@ -402,7 +402,7 @@ def make_shorts(
 
     `menus` ([start, end) seconds the analysis took out as menus) are always cut, exactly at their edges;
     nothing else is: the clip's bounds, as set in step 2, are what the short keeps. voice_track is the player's own microphone track, which the game ducks under."""
-    from . import captions as caption_files, composer, config, title_art
+    from . import captions as caption_files, composer, library, title_art
     from .moments import audio
 
     cancel = cancel or video_io.Canceller()
@@ -438,9 +438,9 @@ def make_shorts(
             + (f", {menu_cut:.0f}s of menu cut" if menu_cut >= 1 else "") + ")")
         title = (reel_edits.title if reel_edits and reel_edits.title is not None else item.get("title")) or ""
         short.captions = caption_files.write(
-            config.DATA_DIR / "captions" / f"{dest.stem}.ass", start, end, caption=template.caption,
+            library.folder(source) / "captions" / f"{dest.stem}.ass", start, end, caption=template.caption,
             voice_words=words, subtitles=subtitles, offset=short.teaser, pieces=short.pieces)
-        short.title = title_art.write(config.DATA_DIR / "captions" / f"{dest.stem}.title.png", template.title, title)
+        short.title = title_art.write(library.folder(source) / "captions" / f"{dest.stem}.title.png", template.title, title)
         composer.render(source, dest, short, settings, info, mode=mode, audio_tracks=min(tracks, 4),
                         progress=share.counting(), cancel=cancel)
         share.done()

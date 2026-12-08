@@ -22,8 +22,8 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import games, pipeline, reel_elements, shorts, video_io, youtube
-from .gui import APP_NAME, Worker, default_output, default_source, same, settings_file
+from . import games, library, pipeline, reel_elements, shorts, video_io, youtube
+from .gui import APP_NAME, Worker, default_source, same, settings_file
 from .moments import Analysis, clock, find_moments
 from .moments.audio import track_count
 from .moments.labels import ICONS, UNLABELLED
@@ -114,7 +114,6 @@ class Prefs:
         self.defaults: dict[str, object] = {}
         framing = Framing.defaults()
         self.register("app/source_dir", str(default_source()), legacy="moments/source_dir")
-        self.register("app/dest", str(default_output()))
         self.register("app/min_score", 30, int)
         self.register("app/game", games.default_id())
         self.register("app/language", "auto")
@@ -298,17 +297,45 @@ class Session(QObject):
         self.analysis = analysis
         self.ranges = [(m.start, m.end) for m in analysis.moments]
         self.picked = set()
+        saved = library.load_clips(analysis.path)
+        for index, moment in enumerate(analysis.moments):
+            kept = saved.get(f"{moment.peak:.1f}")
+            if kept:
+                try:
+                    self.ranges[index] = (float(kept["start"]), float(kept["end"]))
+                    if kept.get("picked"):
+                        self.picked.add(index)
+                except (KeyError, TypeError, ValueError):
+                    pass
         self.loaded.emit()
+        if self.picked:
+            self.picks_changed.emit()
+
+    def _keep(self) -> None:
+        """Write the changed cuts and the selection; moments not in this analysis keep theirs."""
+        if self.analysis is None:
+            return
+        saved = library.load_clips(self.analysis.path)
+        for index, moment in enumerate(self.analysis.moments):
+            key = f"{moment.peak:.1f}"
+            start, end = self.ranges[index]
+            if index in self.picked or (start, end) != (moment.start, moment.end):
+                saved[key] = {"start": start, "end": end, "picked": index in self.picked}
+            else:
+                saved.pop(key, None)
+        library.save_clips(self.analysis.path, saved)
 
     def set_range(self, index: int, start: float, end: float) -> None:
         if self.ranges[index] != (start, end):
             self.ranges[index] = (start, end)
+            self._keep()
             self.cut_changed.emit(index)
 
     def set_picked(self, indices, on: bool) -> None:
         before = set(self.picked)
         self.picked = (self.picked | set(indices)) if on else (self.picked - set(indices))
         if self.picked != before:
+            self._keep()
             self.picks_changed.emit()
 
     def kept(self, start: float, end: float) -> float:
@@ -366,6 +393,7 @@ class AnalyzeTab(Step):
 
     finished = Signal(object)  # Analysis
     running = Signal(bool)     # an analysis started / ended
+    remove_requested = Signal(object)   # a recording's folder in cache/videos
 
     def __init__(self, prefs: Prefs) -> None:
         super().__init__()
@@ -393,6 +421,20 @@ class AnalyzeTab(Step):
                              "or mixed with the game.")
         self.drop.clicked.connect(self._browse)
         inner.addWidget(self.drop)
+        self.recent_box = QWidget()
+        recent_row = QHBoxLayout(self.recent_box)
+        recent_row.setContentsMargins(0, 0, 0, 0)
+        recent_row.addWidget(QLabel("Recent"))
+        self.recent_combo = QComboBox()
+        self.recent_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.recent_combo.setPlaceholderText("Open a recording used before…")
+        self.recent_combo.activated.connect(self._open_recent)
+        recent_row.addWidget(self.recent_combo, 1)
+        self.remove_button = QPushButton("Remove…")
+        self.remove_button.setToolTip("Delete this recording's analysis, cuts and reels (the recording stays)")
+        self.remove_button.clicked.connect(self._remove_recent)
+        recent_row.addWidget(self.remove_button)
+        inner.addWidget(self.recent_box)
         self.file_label = _elastic(QLabel())
         font = self.file_label.font()
         font.setBold(True)
@@ -506,8 +548,34 @@ class AnalyzeTab(Step):
     def _show_options(self, *_ignored) -> None:
         self.options_label.setText(f"{self.language_combo.currentText()} · AI score ≥ {self.min_ai.value():g}")
 
+    def refresh_recent(self) -> None:
+        chosen = self.recent_combo.currentData()
+        self.recent_combo.clear()
+        for folder, data in library.recordings():
+            self.recent_combo.addItem(data.get("name") or folder.name, str(folder))
+            self.recent_combo.setItemData(self.recent_combo.count() - 1, data["source"], Qt.ItemDataRole.ToolTipRole)
+        self.recent_combo.setCurrentIndex(self.recent_combo.findData(chosen) if chosen else -1)
+        self.recent_box.setVisible(self.recent_combo.count() > 0)
+        self.remove_button.setEnabled(self.recent_combo.currentIndex() >= 0)
+
+    def _open_recent(self, index: int) -> None:
+        folder = Path(self.recent_combo.itemData(index))
+        data = library.info(folder)
+        source = Path(data.get("source", ""))
+        self.remove_button.setEnabled(True)
+        if not source.is_file():
+            self.status.setText(f"{source.name} is not at {source.parent} any more: drop it here from where it is.")
+            return
+        self.game_combo.setCurrentIndex(max(0, self.game_combo.findData(data.get("game"))))
+        self.use(source)
+
+    def _remove_recent(self) -> None:
+        if self.recent_combo.currentData():
+            self.remove_requested.emit(Path(self.recent_combo.currentData()))
+
     def reset(self) -> None:
         self.source = None
+        self.refresh_recent()
         self._show_options()
         self.player.stop()
         self.player.setSource(QUrl())
@@ -524,6 +592,7 @@ class AnalyzeTab(Step):
     def _running(self, on: bool) -> None:
         self.drop.setEnabled(not on)
         self.game_combo.setEnabled(not on)
+        self.recent_box.setEnabled(not on)
         self.language_combo.setEnabled(not on)
         self.min_ai.setEnabled(not on)
         self.find_button.setEnabled(not on and self.source is not None)
@@ -1664,6 +1733,7 @@ class ShortsStep(Step):
         self.fps = 30.0
         self._drag_span: tuple[float, float] | None = None       # the teaser when the bar drag began
         self._rendering: list[int] = []                         # rows the running render makes
+        self._how: dict[tuple, dict] = {}                      # how each of them is made (history.made)
         self.render_count = 0                                   # renders finished in this session (tab 5 shows the latest)
         self.render_runner = JobRunner(self)
         self.render_runner.message.connect(self._message)
@@ -1717,16 +1787,8 @@ class ShortsStep(Step):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(self.panel)
         right.addWidget(scroll, 4)
-        # the folder is chosen in File > Settings; these two live there (no parent until the dialog takes them)
-        self.dest_edit = QLineEdit(str(prefs.get("app/dest")))
-        self.dest_edit.editingFinished.connect(lambda: prefs.set("app/dest", self.dest_edit.text().strip()))
-        self.browse_button = QPushButton("Browse…")
-        self.browse_button.clicked.connect(self._browse_dest)
         self.dest_label = _elastic(QLabel())
         self.dest_label.setWordWrap(True)
-        self.dest_label.setToolTip("Change it in File → Settings")
-        self.dest_edit.textChanged.connect(self._show_dest)
-        self._show_dest()
         right.addWidget(self.dest_label)
         self.bar = QProgressBar()
         self.bar.setMinimumHeight(20)
@@ -1770,6 +1832,8 @@ class ShortsStep(Step):
                 self.fps = 30.0
         previous = self.clip_list.currentRow()
         self.analysis, self.clips = analysis, clips
+        self._restore_rendered()
+        self._show_dest()
 
         total = sum(self._kept(c[0], c[1]) for c in clips)
         self.summary.setText(f"{len(clips)} reel{'s' if len(clips) != 1 else ''} · {total:.0f}s")
@@ -1794,6 +1858,21 @@ class ShortsStep(Step):
         else:
             self.panel.set_reel(None)
             self.player.clear("No reels selected (tab 3)")
+
+    def _restore_rendered(self) -> None:
+        """Reels made in an earlier session, from the recording's _shorts.json."""
+        path = youtube.manifest_path(self._dest(), self.analysis.path)
+        if not path.is_file():
+            return
+        try:
+            manifest = youtube.Manifest.load(path)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return
+        for start, end, *_rest in self.clips:
+            for short in manifest.shorts:
+                if (short.start is not None and short.end is not None and abs(short.start - start) < 0.011
+                        and abs(short.end - end) < 0.011 and manifest.file(short).is_file()):
+                    self.rendered.setdefault((start, end), manifest.file(short))
 
     def _kept(self, start: float, end: float) -> float:
         menus = self.analysis.menus if self.analysis is not None else None
@@ -1824,7 +1903,7 @@ class ShortsStep(Step):
         self.cancel_button.setEnabled(not idle)
         self.open_button.setVisible(mode == "done")
         self.new_button.setVisible(mode == "done")
-        for widget in (self.panel, self.dest_edit, self.browse_button):
+        for widget in (self.panel,):
             widget.setEnabled(idle)
         self._update_view_buttons()
         self.mode_changed.emit(mode)
@@ -1918,17 +1997,13 @@ class ShortsStep(Step):
 
     # -- render
 
-    def _show_dest(self, *_ignored) -> None:
-        self.dest_label.setText(f"Saving to {self._dest()}")
-
-    def _browse_dest(self) -> None:
-        chosen = QFileDialog.getExistingDirectory(self, "Save shorts to", self.dest_edit.text().strip())
-        if chosen:
-            self.dest_edit.setText(str(Path(chosen)))
-            self.prefs.set("app/dest", str(Path(chosen)))
+    def _show_dest(self) -> None:
+        self.dest_label.setText(f"Saving to {self._dest()}" if self.analysis is not None else "")
+        self.dest_label.setToolTip(self.dest_label.text())
 
     def _dest(self) -> Path:
-        return Path(self.dest_edit.text().strip() or str(default_output()))
+        """The reels of the recording open: in its own folder of cache/."""
+        return library.reels_dir(self.analysis.path)
 
     def _generate(self, rows: list[int]) -> None:
         rows = [r for r in rows if 0 <= r < len(self.clips)]
@@ -1940,7 +2015,7 @@ class ShortsStep(Step):
         mode, edits = self.prefs.get("framing/mode"), self.panel.edits
         voice_info = self.analysis.voice or {}
         voice_track = voice_info.get("track") if voice_info.get("mode") == "track" else None
-        self.prefs.set("app/dest", str(dest))
+        library.remember(source, self.analysis.game)
         try:
             settings = Framing.from_prefs(self.prefs)
         except Exception as error:  # noqa: BLE001
@@ -1954,6 +2029,11 @@ class ShortsStep(Step):
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
         self._rendering = rows
+        from . import history          # noted now: the settings may change before the render ends
+
+        self._how = {self._cut(r): history.made(self._item(r), self.clips[r][3], self.clips[r][4] or {},
+                                                edits.get(reel_elements.key(*self._cut(r))), mode, settings.zoom)
+                     for r in rows}
         self._set_mode("rendering")
 
         def job(log, progress):
@@ -1976,7 +2056,8 @@ class ShortsStep(Step):
         for row, path in zip(self._rendering, written):
             self.rendered[self._cut(row)] = path
             self._label_row(row)
-        self._write_titles(self.panel.edits)
+        done = {self._cut(r) for r in self._rendering[:len(written)]}
+        self._write_titles(self.panel.edits, {cut: how for cut, how in self._how.items() if cut in done})
         learned = self._record_picks(self._rendering[:len(written)])
         self.bar.setValue(self.bar.maximum())
         self.status.setText(f"✅ {len(written)} reel{'s' if len(written) != 1 else ''} saved")
@@ -2001,7 +2082,7 @@ class ShortsStep(Step):
         except Exception:  # noqa: BLE001 -- a labelling problem must never spoil a finished render
             return None
 
-    def _write_titles(self, edits: dict | None = None) -> None:
+    def _write_titles(self, edits: dict | None = None, how: dict | None = None) -> None:
         """Titles and descriptions beside the shorts, ready to paste when posting: every reel rendered."""
         edits = edits or {}
         made = [(self.rendered[c[:2]], c[4] or {}, upload_title(c, edits) if (c[4] or {}).get("title") or _typed_title(c, edits) else "")
@@ -2029,7 +2110,8 @@ class ShortsStep(Step):
                     for c in self.clips if c[:2] in self.rendered]
         typed = {self.rendered[c[:2]].name for c in self.clips if c[:2] in self.rendered and _typed_title(c, edits)}
         try:   # in the folder of the latest render: the one manifest() hands tab 5
-            youtube.record_render(made[-1][0].parent, self.analysis.path, self.analysis.game, rendered, retitled=typed)
+            youtube.record_render(made[-1][0].parent, self.analysis.path, self.analysis.game, rendered, retitled=typed,
+                                  how={self.rendered[cut].name: made for cut, made in (how or {}).items()})
         except OSError:
             pass
 
@@ -2066,8 +2148,8 @@ class ShortsStep(Step):
         self.render_runner.stop()
 
     def _open_dest(self) -> None:
-        dest = self._dest()
-        if dest.is_dir():
+        if self.analysis is not None and self._dest().is_dir():
+            dest = self._dest()
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest)))
 
     def busy(self) -> bool:

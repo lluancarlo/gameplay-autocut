@@ -9,6 +9,7 @@ from it would crash Qt, so everything it has to say comes back as signals
 
 from __future__ import annotations
 
+import os
 import sys
 import traceback
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QObject, QSettings, QStandardPaths, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QProcess, QSettings, QStandardPaths, QTimer, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -31,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import config, sysmon, video_io
+from . import applog, config, library, migrate, sysmon, video_io
 
 APP_NAME = "Gameplay AutoCut"
 TAGLINE = "A totally offline solution to transform gameplay into viral clips"
@@ -62,17 +63,6 @@ def videos_dir() -> Path:
 def default_source() -> Path:
     """Where the window looks for clips until told otherwise."""
     return videos_dir()
-
-
-def default_output() -> Path:
-    """Where shorts land unless the user picks somewhere else.
-
-    A subfolder rather than Videos/ itself, and deliberately: a run reads every
-    video in the source folder, so pointing the output at the folder it just
-    read would feed the next run its own shorts. Nothing creates it until
-    something is actually written there.
-    """
-    return videos_dir() / APP_NAME
 
 
 def _drop_legacy_registry_key() -> None:
@@ -136,25 +126,9 @@ def same(value: object, default: object) -> bool:
 
 
 def settings_file() -> Path:
-    """Where preferences live: GameplayAutoCut.ini beside the executable.
-
-    QSettings would otherwise default to the registry on Windows -- a key left
-    behind on a machine that only ever ran a portable .exe. An ini file next to
-    the .exe keeps the whole app in one place: delete it and nothing remains.
-    Written only when a value actually differs from its default, and removed
-    again when none do. A VVideo.ini from before the rename is adopted.
-
-    sys.executable, not config.ROOT: in the frozen build ROOT is the temporary
-    unpack directory, which is gone the moment the process ends.
-    """
-    home = config._home()
-    file, legacy = home / f"{config.FILE_NAME}.ini", home / f"{config.LEGACY_NAME}.ini"
-    if not file.exists() and legacy.is_file():
-        try:
-            legacy.rename(file)
-        except OSError:
-            return legacy
-    return file
+    """Where preferences live: cache/settings.ini (not the registry, where QSettings would put them).
+    Written only when a value differs from its default, and removed again when none do."""
+    return config.DATA_DIR / "settings.ini"
 
 
 # How often the strip along the bottom re-reads CPU, GPU and memory. Fast
@@ -204,8 +178,13 @@ class Worker(QObject):
 
     def run(self) -> None:
         try:
-            outcome = self._job(self.message.emit, self.progress.emit)
+            def report(line: str) -> None:
+                applog.write(line)
+                self.message.emit(line)
+
+            outcome = self._job(report, self.progress.emit)
         except video_io.Cancelled:
+            applog.write("Cancelled")
             # Asked for, so not an error: no traceback, no dialog.
             self.message.emit("")
             self.message.emit("🛑 Cancelled.")
@@ -215,6 +194,7 @@ class Worker(QObject):
             # The traceback is the only diagnostic a windowed .exe can offer;
             # there is no console for it to fall out of.
             self.message.emit("")
+            applog.write(traceback.format_exc())
             self.message.emit(traceback.format_exc().rstrip())
             self.finished.emit(False, str(error) or error.__class__.__name__)
             return
@@ -287,7 +267,8 @@ class ZoomBar(QWidget):
 
 
 class MainWindow(QMainWindow):
-    """Five tabs: Analyze -> Clips -> Select -> Make reels (see steps.py) -> Upload (upload_tab.py).
+    """Six tabs: Analyze -> Clips -> Select -> Make reels (see steps.py) -> Upload (upload_tab.py),
+    and Channel (channel_tab.py), which is always open.
 
     Tabs 2 and 3 unlock once a recording is analysed, tab 4 once a clip is
     selected; all three share one Session. While an analysis runs the others
@@ -295,11 +276,13 @@ class MainWindow(QMainWindow):
     only tab 4 stays open. Leaving tab 2 with an unsaved cut asks first.
     """
 
-    ANALYZE, CLIPS, SELECT, SHORTS, UPLOAD = range(5)
+    ANALYZE, CLIPS, SELECT, SHORTS, UPLOAD, CHANNEL = range(6)
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
+        self._discard = False          # set when what is open was deleted: closing must not write it back
+        self._had_cache = config.DATA_DIR.is_dir()
 
         from .steps import AnalyzeTab, ClipsTab, Prefs, SelectTab, Session, ShortsTab
 
@@ -309,17 +292,21 @@ class MainWindow(QMainWindow):
         self.clips_tab = ClipsTab(self.prefs, self.session)
         self.select_tab = SelectTab(self.prefs, self.session)
         self.shorts_tab = ShortsTab(self.prefs)
+        from .channel_tab import ChannelTab
         from .upload_tab import UploadTab
 
         self.upload_tab = UploadTab(self.prefs)
+        self.channel_tab = ChannelTab(self.prefs)
         self.analyze_tab.game_combo.currentIndexChanged.connect(lambda _i: self.upload_tab.set_game(self.prefs.get("app/game")))
-        self.steps = (self.analyze_tab, self.clips_tab, self.select_tab, self.shorts_tab, self.upload_tab)
+        self.steps = (self.analyze_tab, self.clips_tab, self.select_tab, self.shorts_tab, self.upload_tab,
+                      self.channel_tab)
         self.tabs = QTabWidget()
         for step, name, tip in ((self.analyze_tab, "1  Analyze", "Choose a recording and find its clips"),
                                 (self.clips_tab, "2  Clips", "Watch the clips and fix their cuts"),
                                 (self.select_tab, "3  Select", "Choose which clips become reels"),
                                 (self.shorts_tab, "4  Make reels", "Framing, subtitles and render"),
-                                (self.upload_tab, "5  Upload", "Post the reels to YouTube, scheduled one a day")):
+                                (self.upload_tab, "5  Upload", "Post the reels to YouTube, scheduled one a day"),
+                                (self.channel_tab, "6  Channel", "How your videos are doing on YouTube")):
             self.tabs.setTabToolTip(self.tabs.addTab(step, name), tip)
         self._current = self.ANALYZE
         self._analyzing = False
@@ -337,14 +324,18 @@ class MainWindow(QMainWindow):
         self.session.picks_changed.connect(self._update_tabs)
         self.select_tab.open_clip.connect(self._open_clip)
         self.shorts_tab.restart.connect(self._restart)
+        self.analyze_tab.remove_requested.connect(self.remove_recording)
         self.shorts_tab.mode_changed.connect(self._shorts_mode)
 
         from .settings_dialog import SettingsDialog
 
         self.settings_dialog = SettingsDialog(self, self.prefs, self.analyze_tab, self.shorts_tab, self.upload_tab)
         self.upload_tab.settings_requested.connect(self.open_settings)
+        self.channel_tab.settings_requested.connect(self.open_settings)
         menu = self.menuBar().addMenu("&File")
         menu.addAction("&Settings…", self.open_settings, "Ctrl+,")
+        menu.addSeparator()
+        menu.addAction("Clear &cache…", self.clear_cache)
         menu.addSeparator()
         menu.addAction("E&xit", self.close, "Ctrl+Q")
 
@@ -363,13 +354,76 @@ class MainWindow(QMainWindow):
         self.tabs.setTabEnabled(self.CLIPS, loaded and not rendering)
         self.tabs.setTabEnabled(self.SELECT, loaded and not rendering)
         self.tabs.setTabEnabled(self.SHORTS, loaded and (bool(self.session.picked) or rendering))
-        # Opens once reels have been generated in this session; not while they are being written.
-        self.tabs.setTabEnabled(self.UPLOAD, bool(self.shorts_tab.rendered) and not rendering)
+        # Opens once there are reels, of this session or an earlier one; not while they are being written.
+        self.tabs.setTabEnabled(self.UPLOAD, (bool(self.shorts_tab.rendered) or bool(library.reel_folders()))
+                                and not rendering)
 
     def about(self) -> None:
         QMessageBox.about(self, f"About {APP_NAME}",
                           f"<b>{APP_NAME}</b><br>{TAGLINE}.<br><br>Runs on your PC. Nothing goes online "
-                          "except when you press Connect or Upload in tab 5.<br>MIT license.")
+                          "except when you press Connect, Upload (tab 5) or Refresh (tab 6).<br>MIT license.")
+
+    # -- deleting what the app has made ----------------------------------
+
+    def clear_cache(self) -> None:
+        answer = QMessageBox.warning(
+            self, APP_NAME,
+            "Delete everything the app has made and start as new?\n\n"
+            "• all analyses, cuts and settings\n• all finished reels, uploaded or not\n"
+            "• the AI models (several GB download again)\n• the YouTube sign-in and client file\n"
+            "• the record of what was uploaded\n\nYour recordings and your videos on YouTube are not touched.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+        if answer == QMessageBox.StandardButton.Yes:
+            self.restart_without(config.DATA_DIR)
+
+    def remove_recording(self, folder) -> None:
+        name = library.info(folder).get("name") or folder.name
+        answer = QMessageBox.question(
+            self, APP_NAME, f"Remove “{name}” from the app?\n\nIts analysis, cuts and finished reels are deleted. "
+            "The recording itself stays. The app restarts.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+        if answer == QMessageBox.StandardButton.Yes:
+            self.restart_without(folder)
+
+    def restart_without(self, folder=None) -> None:
+        """Close and start again; `folder` is deleted before the new window opens anything in it."""
+        for step in self.steps:
+            step.stop_for_close()
+        if folder is not None:
+            if folder != config.DATA_DIR:
+                self.prefs.save()
+            library.remove_later(folder)
+        self._discard = True
+        os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"      # a new instance, not a child of this one
+        arguments = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
+        QProcess.startDetached(sys.executable, arguments)
+        self.close()
+
+    def _open_folders(self) -> list[Path]:
+        analysis = self.session.analysis
+        return [library.folder(analysis.path)] if analysis is not None else []
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and not self._discard:
+            self.check_deleted()
+
+    def check_deleted(self) -> None:
+        """Folders may be deleted by hand while the app is open: forget what is gone."""
+        if not hasattr(self, "analyze_tab") or any(step.busy() for step in self.steps):
+            return
+        if self._had_cache and not config.DATA_DIR.is_dir():
+            self.restart_without(config.DATA_DIR)          # all of it deleted: start as new
+            return
+        self._had_cache = config.DATA_DIR.is_dir()
+        gone = [f for f in self._open_folders() if not f.is_dir()]
+        report = self.channel_tab.report is not None and not (config.DATA_DIR / "channel" / "report.json").is_file()
+        manifest = self.upload_tab.manifest is not None and not self.upload_tab.manifest.path.is_file()
+        if gone or report or manifest:
+            self.restart_without(gone[0] if gone else None)
+        else:
+            self.analyze_tab.refresh_recent()
+            self._update_tabs()
 
     def open_settings(self) -> None:
         self.settings_dialog.exec()
@@ -500,6 +554,10 @@ class MainWindow(QMainWindow):
             label.setToolTip(tip)
 
     def closeEvent(self, event) -> None:
+        if self._discard:
+            self._stop_monitoring()
+            event.accept()
+            return
         busy = [step for step in self.steps if step.busy()]
         if busy:
             # Killing a running ffmpeg or a half-written mp4 on a stray click is
@@ -531,11 +589,45 @@ class MainWindow(QMainWindow):
         self.monitor.close()
 
 
+def _migrate() -> bool:
+    """Ask, then move an older build's data into cache/. False: the user said not now."""
+    output = migrate.output_folder(videos_dir() / APP_NAME)
+    lists = migrate.reel_lists(output)
+    answer = QMessageBox.question(
+        None, APP_NAME,
+        f"This version keeps everything it makes in one folder:\n{config.DATA_DIR}\n\nIt will move there:\n"
+        f"• models, sign-in and analyses from {migrate.old_data().name}\n"
+        f"• the reels of {len(lists)} recording(s) from {output}\n"
+        "• the reel settings (_reels.json) beside your recordings\n\n"
+        "Your recordings stay where they are. Move now?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes)
+    if answer != QMessageBox.StandardButton.Yes:
+        return False
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        problems = migrate.run(output, applog.write)
+    finally:
+        QApplication.restoreOverrideCursor()
+    if problems:
+        for line in problems:
+            applog.write(line)
+        QMessageBox.warning(None, APP_NAME, "These could not be moved and stay where they were; "
+                            "they are tried again next time:\n\n" + "\n".join(problems[:10]))
+    return True
+
+
 def run() -> int:
     QApplication.setApplicationName(APP_NAME)
     QApplication.setOrganizationName(APP_NAME)
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
+    # Before the window opens anything: what was asked to be deleted, then an older build's data.
+    left = library.apply_removals()
+    if left:
+        QMessageBox.warning(None, APP_NAME, "Some files were in use and could not be deleted. Delete these "
+                            "folders by hand:\n\n" + "\n".join(str(f) for f in left))
+    if migrate.needed() and not _migrate():
+        return 0
     # Before the window, which reads its settings while it is being built.
     adopt_legacy_settings()
     if ICON_PATH.exists():

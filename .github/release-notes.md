@@ -1,4 +1,4 @@
-**Gameplay AutoCut __VERSION__** — download `GameplayAutoCut.zip`, extract it to a folder and run `GameplayAutoCut.exe`. No installer, no Python, no ffmpeg. The Moments tab downloads its AI models into `GameplayAutoCut-data` beside it on first use.
+**Gameplay AutoCut __VERSION__** — download `GameplayAutoCut.zip`, extract it to a folder and run `GameplayAutoCut.exe`. No installer, no Python, no ffmpeg. The Moments tab downloads its AI models into `cache` beside it on first use.
 
 ### Verify before you run it
 

@@ -3,8 +3,8 @@
 A totally offline solution to transform gameplay into viral clips.
 
     python GameplayAutoCut.py               # run from source
-    pyinstaller GameplayAutoCut.spec        # build publish/GameplayAutoCut.exe
-    GameplayAutoCut.exe --self-test         # check the bundle; writes GameplayAutoCut-data/self-test.json
+    python tools/build.py                   # build publish/, keeping its cache/
+    GameplayAutoCut.exe --self-test         # check the bundle; writes cache/self-test.json
 
 A long gameplay recording in, vertical shorts of its best moments out.
 """

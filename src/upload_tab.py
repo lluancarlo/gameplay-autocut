@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
 )
 
-from . import video_io, youtube
+from . import history, library, video_io, youtube
 from .gui import APP_NAME
 from .reel_player import ReelPlayer
 from .steps import JobRunner, Prefs, Step, _elastic, _flag, _primary, _title
@@ -461,7 +461,7 @@ class UploadTab(Step):
             self._refresh_props()
 
     def _browse_manifest(self) -> None:
-        start = self.manifest.folder if self.manifest else Path(str(self.prefs.get("app/dest")))
+        start = self.manifest.folder if self.manifest else library.videos_dir()
         chosen, _ = QFileDialog.getOpenFileName(
             self, "Shorts to upload", str(start),
             f"Shorts list (*{youtube.MANIFEST_SUFFIX} *{youtube.TITLES_SUFFIX});;All files (*)")
@@ -758,7 +758,7 @@ class UploadTab(Step):
             QDesktopServices.openUrl(QUrl(youtube.studio_url(short.video_id)))
 
     def _open_folder(self) -> None:
-        folder = self.manifest.folder if self.manifest else Path(str(self.prefs.get("app/dest")))
+        folder = self.manifest.folder if self.manifest else library.videos_dir()
         if folder.is_dir():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
@@ -849,6 +849,8 @@ class UploadTab(Step):
                                  f"{self.manifest.path.name} could not be saved, so the upload was stopped.\n\n"
                                  "Close whatever holds the file and press Upload again only after checking "
                                  "Studio, or it may be posted twice.")
+        history.remember(short, self.manifest.game, self.manifest.source,
+                         (video.get("snippet") or {}).get("title") or short.title)
         day = short.when().date().isoformat()
         if day > str(self.prefs.get("youtube/last_day") or ""):
             self.prefs.set("youtube/last_day", day)

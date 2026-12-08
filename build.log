@@ -1,9 +1,8 @@
-117 INFO: PyInstaller: 6.22.2, contrib hooks: 2026.6
-117 INFO: Python: 3.12.0
-135 INFO: Platform: Windows-11-10.0.26300-SP0
-135 INFO: Python environment: D:\Code\GameplayAutoCut\.venv
-137 INFO: Removing temporary files and cleaning cache in C:\Users\luan_\AppData\Local\pyinstaller
-1842 INFO: Module search paths (PYTHONPATH):
+94 INFO: PyInstaller: 6.22.2, contrib hooks: 2026.6
+94 INFO: Python: 3.12.0
+110 INFO: Platform: Windows-11-10.0.26300-SP0
+110 INFO: Python environment: D:\Code\GameplayAutoCut\.venv
+1916 INFO: Module search paths (PYTHONPATH):
 ['D:\\Code\\GameplayAutoCut',
  'C:\\Users\\luan_\\AppData\\Local\\Programs\\Python\\Python312\\python312.zip',
  'C:\\Users\\luan_\\AppData\\Local\\Programs\\Python\\Python312\\DLLs',
@@ -12,126 +11,125 @@
  'D:\\Code\\GameplayAutoCut\\.venv',
  'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages',
  'D:\\Code\\GameplayAutoCut']
-2092 INFO: Appending 'binaries' from .spec
-2092 INFO: Appending 'datas' from .spec
-2092 INFO: checking Analysis
-2092 INFO: Building Analysis because Analysis-00.toc is non existent
-2092 INFO: Looking for Python shared library...
-2092 INFO: Using Python shared library: C:\Users\luan_\AppData\Local\Programs\Python\Python312\python312.dll
-2092 INFO: Running Analysis Analysis-00.toc
-2092 INFO: Target bytecode optimization level: 0
-2092 INFO: Initializing module dependency graph...
-2094 INFO: Initializing module graph hook caches...
-2103 INFO: Analyzing modules for base_library.zip ...
-2726 INFO: Processing standard module hook 'hook-encodings.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-3189 INFO: Processing standard module hook 'hook-math.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-3989 INFO: Processing standard module hook 'hook-pickle.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-4540 INFO: Processing standard module hook 'hook-heapq.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-4789 INFO: Caching module dependency graph...
-4812 INFO: Analyzing D:\Code\GameplayAutoCut\GameplayAutoCut.py
-4833 INFO: Processing standard module hook 'hook-multiprocessing.util.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-4920 INFO: Processing standard module hook 'hook-xml.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-5054 INFO: Processing standard module hook 'hook-_ctypes.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-5074 INFO: Processing standard module hook 'hook-PySide6.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-5194 INFO: Processing standard module hook 'hook-shiboken6.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-5284 INFO: Processing standard module hook 'hook-PySide6.QtNetwork.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-6469 INFO: Processing standard module hook 'hook-PySide6.QtCore.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-8673 INFO: Processing standard module hook 'hook-PySide6.QtGui.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-17169 INFO: Processing standard module hook 'hook-PySide6.QtWidgets.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-18797 INFO: Processing standard module hook 'hook-cv2.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-19076 INFO: Processing standard module hook 'hook-numpy.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-19262 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
-19263 INFO: SetuptoolsInfo: initializing cached setuptools info...
-20062 INFO: Processing standard module hook 'hook-platform.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-20131 INFO: Processing standard module hook 'hook-sysconfig.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-20228 INFO: Processing standard module hook 'hook-webbrowser.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-21138 INFO: Processing standard module hook 'hook-difflib.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-21478 INFO: Processing standard module hook 'hook-charset_normalizer.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-21648 INFO: Processing standard module hook 'hook-imageio_ffmpeg.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-21773 INFO: Processing standard module hook 'hook-PySide6.QtMultimedia.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-22782 INFO: Processing standard module hook 'hook-PySide6.QtMultimediaWidgets.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-23164 INFO: Processing standard module hook 'hook-onnxruntime.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-23209 INFO: Processing pre-safe-import-module hook 'hook-tensorflow.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\pre_safe_import_module'
-23743 INFO: Processing standard module hook 'hook-urllib3.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-23799 INFO: Processing pre-safe-import-module hook 'hook-backports.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
-23800 INFO: Setuptools: 'backports' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.backports'!
-23804 INFO: Processing standard module hook 'hook-setuptools.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-23811 INFO: Processing pre-safe-import-module hook 'hook-distutils.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
-23825 INFO: Processing pre-safe-import-module hook 'hook-jaraco.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
-23825 INFO: Setuptools: 'jaraco' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco'!
-23831 INFO: Processing pre-safe-import-module hook 'hook-more_itertools.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
-23831 INFO: Setuptools: 'more_itertools' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.more_itertools'!
-23906 INFO: Processing standard module hook 'hook-_osx_support.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-23915 INFO: Processing pre-safe-import-module hook 'hook-packaging.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
-24109 INFO: Processing standard module hook 'hook-setuptools._vendor.jaraco.text.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-24110 INFO: Processing pre-safe-import-module hook 'hook-importlib_resources.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
-24382 INFO: Processing pre-safe-import-module hook 'hook-tomli.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
-24384 INFO: Setuptools: 'tomli' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.tomli'!
-24643 INFO: Processing pre-safe-import-module hook 'hook-wheel.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
-24645 INFO: Setuptools: 'wheel' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.wheel'!
-24859 INFO: Processing standard module hook 'hook-certifi.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-24889 INFO: Processing standard module hook 'hook-cryptography.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-25663 INFO: hook-cryptography: cryptography does not seem to be using dynamically linked OpenSSL.
+2177 INFO: Appending 'binaries' from .spec
+2177 INFO: Appending 'datas' from .spec
+2178 INFO: checking Analysis
+2202 INFO: Building because excludes changed
+2202 INFO: Looking for Python shared library...
+2202 INFO: Using Python shared library: C:\Users\luan_\AppData\Local\Programs\Python\Python312\python312.dll
+2202 INFO: Running Analysis Analysis-00.toc
+2202 INFO: Target bytecode optimization level: 0
+2202 INFO: Initializing module dependency graph...
+2203 INFO: Initializing module graph hook caches...
+2212 INFO: Analyzing modules for base_library.zip ...
+2914 INFO: Processing standard module hook 'hook-encodings.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+3275 INFO: Processing standard module hook 'hook-math.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+3707 INFO: Processing standard module hook 'hook-pickle.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4429 INFO: Processing standard module hook 'hook-heapq.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4620 INFO: Caching module dependency graph...
+4644 INFO: Analyzing D:\Code\GameplayAutoCut\GameplayAutoCut.py
+4663 INFO: Processing standard module hook 'hook-multiprocessing.util.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4747 INFO: Processing standard module hook 'hook-xml.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4868 INFO: Processing standard module hook 'hook-_ctypes.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4890 INFO: Processing standard module hook 'hook-PySide6.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+5013 INFO: Processing standard module hook 'hook-shiboken6.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+5102 INFO: Processing standard module hook 'hook-PySide6.QtNetwork.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+6068 INFO: Processing standard module hook 'hook-PySide6.QtCore.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+7668 INFO: Processing standard module hook 'hook-PySide6.QtGui.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+14105 INFO: Processing standard module hook 'hook-PySide6.QtWidgets.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+15388 INFO: Processing standard module hook 'hook-cv2.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+15691 INFO: Processing standard module hook 'hook-numpy.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+15865 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+15867 INFO: SetuptoolsInfo: initializing cached setuptools info...
+16638 INFO: Processing standard module hook 'hook-platform.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+16705 INFO: Processing standard module hook 'hook-sysconfig.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+16792 INFO: Processing standard module hook 'hook-webbrowser.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+17666 INFO: Processing standard module hook 'hook-difflib.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+17991 INFO: Processing standard module hook 'hook-charset_normalizer.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+18158 INFO: Processing standard module hook 'hook-imageio_ffmpeg.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+18276 INFO: Processing standard module hook 'hook-PySide6.QtMultimedia.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+19166 INFO: Processing standard module hook 'hook-PySide6.QtMultimediaWidgets.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+19533 INFO: Processing standard module hook 'hook-onnxruntime.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+19577 INFO: Processing pre-safe-import-module hook 'hook-tensorflow.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\pre_safe_import_module'
+20079 INFO: Processing standard module hook 'hook-urllib3.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+20130 INFO: Processing pre-safe-import-module hook 'hook-backports.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+20131 INFO: Setuptools: 'backports' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.backports'!
+20134 INFO: Processing standard module hook 'hook-setuptools.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+20142 INFO: Processing pre-safe-import-module hook 'hook-distutils.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+20154 INFO: Processing pre-safe-import-module hook 'hook-jaraco.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+20155 INFO: Setuptools: 'jaraco' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco'!
+20161 INFO: Processing pre-safe-import-module hook 'hook-more_itertools.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+20162 INFO: Setuptools: 'more_itertools' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.more_itertools'!
+20230 INFO: Processing standard module hook 'hook-_osx_support.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+20238 INFO: Processing pre-safe-import-module hook 'hook-packaging.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+20406 INFO: Processing standard module hook 'hook-setuptools._vendor.jaraco.text.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+20407 INFO: Processing pre-safe-import-module hook 'hook-importlib_resources.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+20662 INFO: Processing pre-safe-import-module hook 'hook-tomli.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+20663 INFO: Setuptools: 'tomli' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.tomli'!
+20907 INFO: Processing pre-safe-import-module hook 'hook-wheel.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+20907 INFO: Setuptools: 'wheel' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.wheel'!
+21113 INFO: Processing standard module hook 'hook-certifi.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+21147 INFO: Processing standard module hook 'hook-cryptography.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+21905 INFO: hook-cryptography: cryptography does not seem to be using dynamically linked OpenSSL.
 D:\Code\GameplayAutoCut\.venv\Lib\site-packages\rapidocr\inference_engine\pytorch\networks\heads\multiheadAttention.py:9: SyntaxWarning: invalid escape sequence '\d'
   """Allows the model to jointly attend to information
-26090 INFO: Processing standard module hook 'hook-PIL.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-26149 INFO: Processing standard module hook 'hook-PIL.Image.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-26393 INFO: Processing standard module hook 'hook-xml.etree.cElementTree.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-26498 INFO: Processing standard module hook 'hook-PIL.ImageFilter.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-26673 INFO: Processing standard module hook 'hook-shapely.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-26827 INFO: Processing standard module hook 'hook-av.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-27412 INFO: Processing standard module hook 'hook-anyio.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-28359 INFO: Processing standard module hook 'hook-pygments.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-29255 INFO: Processing standard module hook 'hook-sqlite3.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-30428 INFO: Processing standard module hook 'hook-fsspec.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
-31604 INFO: Analyzing hidden import 'rapidocr._version'
-31605 INFO: Analyzing hidden import 'google.auth.crypt._helpers'
-31606 INFO: Analyzing hidden import 'google.auth.downscoped'
-31610 INFO: Analyzing hidden import 'google.auth.transport._requests_base'
-31611 INFO: Analyzing hidden import 'google.auth.transport.mtls'
-31614 INFO: Analyzing hidden import 'google.auth.transport.urllib3'
-31619 INFO: Analyzing hidden import 'google.oauth2.id_token'
-31622 INFO: Processing module hooks (post-graph stage)...
-32145 INFO: Processing standard module hook 'hook-PIL.SpiderImagePlugin.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-33386 INFO: Performing binary vs. data reclassification (226 entries)
-33430 INFO: Looking for ctypes DLLs
-33485 INFO: Analyzing run-time hooks ...
-33491 INFO: Including run-time hook 'pyi_rth_inspect.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
-33493 INFO: Including run-time hook 'pyi_rth_cryptography_openssl.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\rthooks'
-33494 INFO: Including run-time hook 'pyi_rth_setuptools.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
-33495 INFO: Including run-time hook 'pyi_rth_pkgutil.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
-33496 INFO: Including run-time hook 'pyi_rth_pyside6.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
-33497 INFO: Processing pre-find-module-path hook 'hook-_pyi_rth_utils.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_find_module_path'
-33499 INFO: Processing standard module hook 'hook-_pyi_rth_utils.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
-33501 INFO: Including run-time hook 'pyi_rth_multiprocessing.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
-33521 INFO: Creating base_library.zip...
-33535 INFO: Looking for dynamic libraries
-35134 INFO: Extra DLL search directories (AddDllDirectory): ['D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\shiboken6', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\numpy.libs', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\cv2\\../../x64/vc17/bin', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\shapely.libs', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\ctranslate2', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\av.libs']
-35134 INFO: Extra DLL search directories (PATH): ['D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\cv2\\../../x64/vc17/bin', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PySide6']
-36534 INFO: Warnings written to D:\Code\GameplayAutoCut\build\GameplayAutoCut\warn-GameplayAutoCut.txt
-36638 INFO: Graph cross-reference written to D:\Code\GameplayAutoCut\build\GameplayAutoCut\xref-GameplayAutoCut.html
-36672 INFO: checking PYZ
-36673 INFO: Building PYZ because PYZ-00.toc is non existent
-36673 INFO: Building PYZ (ZlibArchive) D:\Code\GameplayAutoCut\build\GameplayAutoCut\PYZ-00.pyz
-37477 INFO: Building PYZ (ZlibArchive) D:\Code\GameplayAutoCut\build\GameplayAutoCut\PYZ-00.pyz completed successfully.
-37498 INFO: checking PKG
-37498 INFO: Building PKG because PKG-00.toc is non existent
-37498 INFO: Building PKG (CArchive) GameplayAutoCut.pkg
-37518 INFO: Building PKG (CArchive) GameplayAutoCut.pkg completed successfully.
-37520 INFO: Bootloader D:\Code\GameplayAutoCut\.venv\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\runw.exe
-37520 INFO: checking EXE
-37520 INFO: Building EXE because EXE-00.toc is non existent
-37520 INFO: Building EXE from EXE-00.toc
-37520 INFO: Copying bootloader EXE to D:\Code\GameplayAutoCut\build\GameplayAutoCut\GameplayAutoCut.exe
-37546 INFO: Copying icon to EXE
-37570 INFO: Copying 0 resources to EXE
-37570 INFO: Embedding manifest in EXE
-37591 INFO: Appending PKG archive to EXE
-37636 INFO: Fixing EXE headers
-37794 INFO: Building EXE from EXE-00.toc completed successfully.
-37797 INFO: checking COLLECT
-37797 INFO: Building COLLECT because COLLECT-00.toc is non existent
-37797 INFO: Removing dir D:\Code\GameplayAutoCut\publish
-38341 INFO: Building COLLECT COLLECT-00.toc
-38995 INFO: Building COLLECT COLLECT-00.toc completed successfully.
-39001 INFO: Build complete! The results are available in: D:\Code\GameplayAutoCut
+22309 INFO: Processing standard module hook 'hook-PIL.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+22366 INFO: Processing standard module hook 'hook-PIL.Image.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+22611 INFO: Processing standard module hook 'hook-xml.etree.cElementTree.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+22711 INFO: Processing standard module hook 'hook-PIL.ImageFilter.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+22878 INFO: Processing standard module hook 'hook-shapely.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+23019 INFO: Processing standard module hook 'hook-av.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+23486 INFO: Processing standard module hook 'hook-anyio.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+24351 INFO: Processing standard module hook 'hook-pygments.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+25256 INFO: Processing standard module hook 'hook-sqlite3.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+26391 INFO: Processing standard module hook 'hook-fsspec.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+27529 INFO: Analyzing hidden import 'rapidocr._version'
+27530 INFO: Analyzing hidden import 'google.auth.crypt._helpers'
+27530 INFO: Analyzing hidden import 'google.auth.downscoped'
+27532 INFO: Analyzing hidden import 'google.auth.transport._requests_base'
+27534 INFO: Analyzing hidden import 'google.auth.transport.mtls'
+27537 INFO: Analyzing hidden import 'google.auth.transport.urllib3'
+27541 INFO: Analyzing hidden import 'google.oauth2.id_token'
+27544 INFO: Processing module hooks (post-graph stage)...
+27962 INFO: Processing standard module hook 'hook-PIL.SpiderImagePlugin.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+29160 INFO: Performing binary vs. data reclassification (226 entries)
+29203 INFO: Looking for ctypes DLLs
+29253 INFO: Analyzing run-time hooks ...
+29258 INFO: Including run-time hook 'pyi_rth_inspect.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+29259 INFO: Including run-time hook 'pyi_rth_cryptography_openssl.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\rthooks'
+29260 INFO: Including run-time hook 'pyi_rth_setuptools.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+29260 INFO: Including run-time hook 'pyi_rth_pkgutil.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+29261 INFO: Including run-time hook 'pyi_rth_pyside6.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+29263 INFO: Processing pre-find-module-path hook 'hook-_pyi_rth_utils.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_find_module_path'
+29264 INFO: Processing standard module hook 'hook-_pyi_rth_utils.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+29266 INFO: Including run-time hook 'pyi_rth_multiprocessing.py' from 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+29285 INFO: Creating base_library.zip...
+29299 INFO: Looking for dynamic libraries
+31040 INFO: Extra DLL search directories (AddDllDirectory): ['D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\shiboken6', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\numpy.libs', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\cv2\\../../x64/vc17/bin', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\shapely.libs', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\ctranslate2', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\av.libs']
+31040 INFO: Extra DLL search directories (PATH): ['D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\cv2\\../../x64/vc17/bin', 'D:\\Code\\GameplayAutoCut\\.venv\\Lib\\site-packages\\PySide6']
+32334 INFO: Warnings written to D:\Code\GameplayAutoCut\build\GameplayAutoCut\warn-GameplayAutoCut.txt
+32432 INFO: Graph cross-reference written to D:\Code\GameplayAutoCut\build\GameplayAutoCut\xref-GameplayAutoCut.html
+32465 INFO: checking PYZ
+32482 INFO: Building because D:\Code\GameplayAutoCut\src\channel.py changed
+32482 INFO: Building PYZ (ZlibArchive) D:\Code\GameplayAutoCut\build\GameplayAutoCut\PYZ-00.pyz
+33281 INFO: Building PYZ (ZlibArchive) D:\Code\GameplayAutoCut\build\GameplayAutoCut\PYZ-00.pyz completed successfully.
+33303 INFO: checking PKG
+33304 INFO: Building because D:\Code\GameplayAutoCut\build\GameplayAutoCut\PYZ-00.pyz changed
+33304 INFO: Building PKG (CArchive) GameplayAutoCut.pkg
+33325 INFO: Building PKG (CArchive) GameplayAutoCut.pkg completed successfully.
+33326 INFO: Bootloader D:\Code\GameplayAutoCut\.venv\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\runw.exe
+33326 INFO: checking EXE
+33334 INFO: Rebuilding EXE-00.toc because pkg is more recent
+33334 INFO: Building EXE from EXE-00.toc
+33335 INFO: Copying bootloader EXE to D:\Code\GameplayAutoCut\build\GameplayAutoCut\GameplayAutoCut.exe
+33361 INFO: Copying icon to EXE
+33383 INFO: Copying 0 resources to EXE
+33383 INFO: Embedding manifest in EXE
+33404 INFO: Appending PKG archive to EXE
+33448 INFO: Fixing EXE headers
+33603 INFO: Building EXE from EXE-00.toc completed successfully.
+33606 INFO: checking COLLECT
+33616 INFO: Removing dir D:\Code\GameplayAutoCut\publish
+33711 INFO: Building COLLECT COLLECT-00.toc
+34161 INFO: Building COLLECT COLLECT-00.toc completed successfully.
+34165 INFO: Build complete! The results are available in: D:\Code\GameplayAutoCut

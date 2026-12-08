@@ -44,7 +44,8 @@ def test_edits_sidecar_round_trip(tmp_path):
              re_.key(50, 80): ReelEdits(),                           # says nothing: not saved
              re_.key(90, 99.5): ReelEdits(title="Only title")}
     re_.save_edits(rec, edits)
-    assert (tmp_path / "game_reels.json").exists()
+    assert re_.sidecar(rec).name == "reels.json" and re_.sidecar(rec).is_file()
+    assert not list(tmp_path.glob("*.json"))                 # nothing beside the recording
     loaded = re_.load_edits(rec)
     assert set(loaded) == {"10.00-40.00", "90.00-99.50"}
     assert loaded["10.00-40.00"] == ReelEdits((12.0, 15.5), "Mine")

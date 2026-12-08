@@ -126,17 +126,12 @@ def test_every_weighted_curve_has_a_reason():
             assert name in engine.REASONS, name
 
 
-def test_old_data_folder_and_settings_are_adopted_after_the_rename(tmp_path, monkeypatch):
+def test_everything_the_app_makes_goes_into_cache(tmp_path, monkeypatch):
     from src import config, gui
 
-    (tmp_path / "VVideo-data" / "models").mkdir(parents=True)
-    (tmp_path / "VVideo.ini").write_text("[framing]\nzoom=0.4\n", encoding="utf-8")
     monkeypatch.setattr(config, "_home", lambda: tmp_path)
-    assert config._data_root() == tmp_path / "GameplayAutoCut-data"
-    assert (tmp_path / "GameplayAutoCut-data" / "models").is_dir() and not (tmp_path / "VVideo-data").exists()
-    assert gui.settings_file() == tmp_path / "GameplayAutoCut.ini"
-    assert "zoom=0.4" in (tmp_path / "GameplayAutoCut.ini").read_text(encoding="utf-8")
-    assert config._data_root() == tmp_path / "GameplayAutoCut-data"   # second start: nothing to move
+    assert config._data_root() == tmp_path / "cache"
+    assert gui.settings_file() == config.DATA_DIR / "settings.ini"
 
 
 # -- prompt v4: reasoning first, a timeline, frames packed around the peak, answers by frame number ------

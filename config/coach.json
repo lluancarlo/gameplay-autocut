@@ -1,0 +1,39 @@
+{
+  "_note": "The coach of tab 6 (src/coach.py): its cut-offs and texts. The cut-offs are this app's rules of thumb, not YouTube's numbers. {value}, {count}, {needed}, {min_views}, {change}, {days}, {title}, {times} are filled in.",
+
+  "min_views": 30,
+  "min_shorts": 5,
+  "min_per_game": 3,
+  "min_engaged": 20,
+  "quiet_days": 7,
+  "reach_change_percent": 30,
+  "reach_min_views": 100,
+  "breakout_times": 3,
+
+  "focuses": [
+    {"metric": "stayed", "below": 50, "headline": "Fix the opening",
+     "tip": "Start on the action itself, with a short line of text on screen saying what is at stake."},
+    {"metric": "percent", "below": 80, "headline": "Hold people to the end",
+     "tip": "Cut slow seconds and stop right after the payoff, so the end runs back into the start."},
+    {"metric": "likes_per_1000", "below": 30, "headline": "Give a reason to react",
+     "tip": "Pick funnier or more surprising moments, and ask a real question about what happened."},
+    {"metric": "subscribers_per_1000", "below": 1, "headline": "Give a reason to subscribe",
+     "tip": "Make a series people can recognise, and say what the next one brings."}
+  ],
+
+  "healthy": {"headline": "Doing well: try one new thing",
+              "tip": "Your numbers clear every line. Change one thing in the next 5 uploads (length, opening or kind of moment) and compare."},
+  "first_shorts": {"headline": "Post your first Shorts",
+                   "tip": "Make reels from a recording and upload them in tab 5. The coach starts once they have views."},
+  "no_views": {"headline": "Nothing to measure in this period",
+               "tip": "No video had views in these days. Try a longer period, or come back a few days after posting."},
+  "long_only": {"headline": "The coach covers Shorts only",
+                "tip": "No Short had views in this period. Your other videos are in the table below."},
+  "not_enough": {"headline": "Not enough to go on yet",
+                 "tip": "Shorts with {min_views} views or more in this period: {count}. The coach needs {needed}. Try a longer period, or keep posting."},
+
+  "quiet": "Get back to posting: your last public video went up {days} days ago and nothing is scheduled.",
+  "falling": "Reach is dropping: Shorts views are down {change}% on the period before.",
+  "breakout": "Make a follow-up to “{title}”: it has {times} times the views of your typical Short.",
+  "rising": "Keep what's working: Shorts views are up {change}% on the period before."
+}

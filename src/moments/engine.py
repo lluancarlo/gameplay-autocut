@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from .. import config, games, video_io
+from .. import library
 from ..config import DATA_DIR
 from ..pipeline import Span
 from . import audio, concepts, judge, labels, menus, motion, ocr, signals, sounds, speech, vision, visual, voice
@@ -85,9 +86,15 @@ def _ignore(*_args) -> None:
 
 
 def _cache_dir(path: Path, track: int, voice: int) -> Path:
+    folder = library.folder(path) / "analysis" / f"{track}-{voice}"
+    # An earlier build's analysis (moved to old-analysis/ by migrate.py) was keyed by path and date.
     stat = path.stat()
     key = hashlib.sha1(f"{path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{track}|{voice}".encode()).hexdigest()
-    return DATA_DIR / "cache" / key[:16]
+    old = DATA_DIR / "old-analysis" / key[:16]
+    if old.is_dir() and not folder.exists():
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        old.rename(folder)
+    return folder
 
 
 def _sounds(samples, cache: Path, log, span: Span, cancel) -> dict:
@@ -668,6 +675,7 @@ def find_moments(
         for file in cache.iterdir():
             if file.is_file():
                 file.unlink()
+    library.remember(path, profile.id)
     cache.mkdir(parents=True, exist_ok=True)
     voice_samples = samples if voice_index == track else audio.load(path, voice_index, cancel)
     waveform = {"rate": 20, "game": signals.envelope(samples, 20),

@@ -23,8 +23,8 @@ def test_group_takes_the_best_member_and_names_it():
     assert empty.tolist() == [0, 0, 0] and blank == ["", "", ""]
 
 
-def test_every_configured_group_name_is_a_real_audioset_class():
-    folder = config.DATA_DIR / "models" / "ced-mini"
+def test_every_configured_group_name_is_a_real_audioset_class(own_cache):
+    folder = own_cache / "models" / "ced-mini"
     if not (folder / "class_labels_indices.csv").is_file():
         pytest.skip("sound model not downloaded")
     known = set(sounds.class_names(folder))

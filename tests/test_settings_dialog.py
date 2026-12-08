@@ -17,9 +17,9 @@ def test_file_menu_and_settings_take_over_the_tabs_widgets(app):
     window = MainWindow()
     try:
         file_menu = window.menuBar().actions()[0].menu()
-        assert [a.text().replace("&", "") for a in file_menu.actions() if a.text()] == ["Settings…", "Exit"]
+        assert [a.text().replace("&", "") for a in file_menu.actions() if a.text()] == ["Settings…", "Clear cache…", "Exit"]
         dialog = window.settings_dialog
-        for widget in (window.analyze_tab.language_combo, window.analyze_tab.min_ai, window.shorts_tab.dest_edit,
+        for widget in (window.analyze_tab.language_combo, window.analyze_tab.min_ai,
                        window.upload_tab.client_button, window.upload_tab.connect_button,
                        window.upload_tab.signout_button, window.upload_tab.tags_edit):
             assert dialog.isAncestorOf(widget)

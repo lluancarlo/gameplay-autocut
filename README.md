@@ -49,6 +49,9 @@ The window has five tabs:
    the reels are uploaded to your channel, one a day by default
    (see [Upload to YouTube](#upload-to-youtube-tab-5)).
 
+6. **Channel**: always open. Press **Refresh** to see your videos' numbers for the last
+   7, 28 or 90 days, sort them, and export a CSV (see [Channel reports](#channel-reports-tab-6)).
+
 **File → Settings** holds what you set once: the language and minimum AI score, the folder
 the reels are saved to, the YouTube account (client file, Connect, Sign out), and how titles and
 descriptions are posted (tags, title prefix, capitals, a description that starts every reel of the game, description footer). **File → Exit** quits.
@@ -66,24 +69,34 @@ the shorts too, exactly at their edges. The HUD, the weapon wheel, the phone, sh
 and minigames are gameplay and stay. Other games: menus only lower the score, until
 they get their own detector (`tools/menu_detector.py`, `config/games.json`).
 
+## Where your files are
+
+Everything the app makes is in the `cache\` folder beside the `.exe`: preferences, AI models,
+the YouTube sign-in, logs, and one folder per recording (`cache\videos\<name>-<id>\`) with its
+analysis, cuts and finished reels. Your recordings stay where they are. **Delete `cache\` and
+the app is new again** (models download again, finished reels are gone, and it no longer knows
+what it uploaded). **File → Clear cache** does it for you; **Remove…** in tab 1 forgets one
+recording. A recording that is renamed or moved is still recognized.
+
 ## Upload to YouTube (tab 5)
 
 Tab 4 also writes a `<recording>_shorts.json` next to the reels. Tab 5 opens it, lets
 you edit titles, descriptions and dates, and uploads the shorts to your own channel,
-scheduled one a day. It is the only part of the app that goes online, and only when
-you press Connect or Upload.
+scheduled one a day. Tabs 5 and 6 are the only parts of the app that go online, and only
+when you press Connect, Upload or Refresh.
 
 **One-time setup.** The app talks to YouTube through your own free Google Cloud
 project, so nothing goes through anyone else's servers:
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and
-   enable **YouTube Data API v3**.
+   enable **YouTube Data API v3** and **YouTube Analytics API**.
 2. Set up the **OAuth consent screen** (Google Auth Platform): user type **External**,
    publishing status **Testing**, and add your own Google account as a **test user**.
+   Under **Data Access**, add the scope `https://www.googleapis.com/auth/yt-analytics.readonly`.
 3. Create an OAuth client of type **Desktop app** and download its `client_secret.json`.
 4. In **File → Settings**, choose that file, then **Connect** and sign in in the browser.
 
-Both files are kept in `GameplayAutoCut-data\youtube\`. Never share or commit them.
+Both files are kept in `cache\account\`. Never share or commit them.
 
 **Good to know.**
 
@@ -104,6 +117,28 @@ Both files are kept in `GameplayAutoCut-data\youtube\`. Never share or commit th
   answers, and a hashtag line added under every description (`description_footer`)
   live in `config/youtube.json`.
 
+## Channel reports (tab 6)
+
+Totals and a per-video table (up to the 200 most viewed), with **Shorts only** as a filter.
+The ★ columns are the ones worth improving: how many stayed, average percentage viewed,
+likes and subscribers per 1,000 engaged views. "Stayed" is engaged views ÷ views, a rough
+stand-in for Studio's "Stayed to watch", which the API does not provide. YouTube's numbers
+run 2–3 days behind.
+
+The **coach** panel names one thing to work on, shows the Shorts that do it best and worst,
+and the table's Coach column flags weak or strong openings, replays and liked-but-unseen
+videos, each compared with your own typical Short of the same game (the `[GAME]` tag at the
+start of a title). It needs 5 Shorts with 30 views or more. A second line points out a gap
+in posting, falling or rising reach, or a video worth a follow-up. Its cut-offs and texts
+are in `config/coach.json` (in the built app, `_internal\config\coach.json`).
+Under it, the app's own local AI (the clip review model, offline) adds a suggestion: it
+first describes the opening frames of your best and weakest reels without knowing how they
+did, then says what differs and what to try. It uses 3 frames of the reel's file when it is
+still on the PC, else the first-frame picture YouTube serves for the video. It can be wrong.
+From now on the app also notes how each reel was made (length, teaser, subtitles, title,
+framing, kind of moment) and keeps it per uploaded video in
+`cache\channel\history.json`. If you connected before this tab existed, press **Reconnect** once.
+
 ## Run from source
 
 Python 3.12, NVIDIA or other DirectX 12 GPU recommended.
@@ -119,19 +154,18 @@ pip install -r requirements-cuda.txt     # optional: Whisper on an NVIDIA GPU
 python GameplayAutoCut.py
 ```
 
-The first analysis downloads the models (~5 GB) into `GameplayAutoCut-data\`. A
+The first analysis downloads the models (~5 GB) into `cache\`. A
 recording that was analysed before opens almost instantly.
 
 ## Build the .exe
 
 ```
-pyinstaller GameplayAutoCut.spec          # -> publish\GameplayAutoCut.exe
-publish\GameplayAutoCut.exe --self-test   # checks every model; writes GameplayAutoCut-data\self-test.json
+python tools\build.py                     # -> publish\, keeping its cache\
+publish\GameplayAutoCut.exe --self-test   # checks every model; writes cache\self-test.json
 ```
 
-The app is portable. Settings go in `GameplayAutoCut.ini` and models and cache
-in `GameplayAutoCut-data\`, both next to the `.exe`. Delete them and nothing is left
-behind.
+The app is portable: everything it makes is in `cache\`, next to the `.exe`. Delete the
+app's folder and nothing is left behind.
 
 ## What's inside
 
