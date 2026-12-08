@@ -3,8 +3,8 @@
 Everything is per reel (one cut of a recording), kept in ReelEdits in a sidecar file
 beside the recording (<stem>_reels.json): which elements the reel has (its Template),
 their styles, the teaser span and transition, the title text.
-A reel with no Template of its own starts from the game's legacy Template, which lives
-in the app's Prefs (one JSON value) and is no longer written by the panel.
+A reel with no Template of its own has no elements. The per-game templates an older
+build saved in Prefs only give the look a newly added caption or title starts with.
 """
 
 from __future__ import annotations
@@ -48,37 +48,15 @@ class ReelEdits:
     title: str | None = None                     # None = the reel's own title
     transition: str | None = None                # teaser -> clip: "cut" = dry cut; None = fade (the default)
     fade_s: float | None = None                  # seconds of that fade; None = shorts.json teaser.fade_s
-    template: Template | None = None             # this reel's own elements; None = the game's legacy template
+    template: Template | None = None             # this reel's own elements; None = none added
 
 
-def reel_template(edits: ReelEdits | None, legacy: Template) -> Template:
-    """The elements of one reel: its own when it has them, else the game's legacy template."""
-    return edits.template if edits is not None and edits.template is not None else legacy
+def reel_template(edits: ReelEdits | None) -> Template:
+    """The elements of one reel: the ones the user gave it, else none."""
+    return edits.template if edits is not None and edits.template is not None else Template()
 
 
-# --------------------------------------------------------------------------- template (per game, in Prefs)
-
-OVERLAYS = ("captions", "title", "none")     # the older shorts/overlay pref, still read to migrate
-
-
-def overlay_of(value, captions_flag=True) -> str:
-    """The older overlay choice; an unset value follows the even older Captions checkbox."""
-    value = str(value or "").strip().lower()
-    if value in OVERLAYS:
-        return value
-    return "captions" if captions_flag else "none"
-
-
-PREF_KEY = "reels/templates"     # JSON: {game id: {"caption": {...}|null, "title": {...}|null, "teaser": bool}}
-
-
-def _slot(prefs) -> dict:
-    """The saved templates of every game (steps.Prefs registers the pref)."""
-    try:
-        data = json.loads(prefs.get(PREF_KEY) or "{}")
-    except ValueError:
-        data = {}
-    return data if isinstance(data, dict) else {}
+# --------------------------------------------------------------------------- styles
 
 
 def _style_of(data) -> TextStyle | None:
@@ -90,23 +68,16 @@ def _style_of(data) -> TextStyle | None:
         return None
 
 
-def load_template(prefs, game_id) -> Template:
-    """The game's saved template; with none saved, one made from the older shorts/overlay and shorts/teaser."""
-    saved = _slot(prefs).get(game_id or "")
-    if isinstance(saved, dict):
-        return Template(_style_of(saved.get("caption")), _style_of(saved.get("title")), bool(saved.get("teaser")))
-    overlay = prefs.get("shorts/overlay")
-    return Template(CAPTION_DEFAULT if overlay == "captions" else None,
-                    TITLE_DEFAULT if overlay == "title" else None,
-                    bool(prefs.get("shorts/teaser")))
-
-
-def save_template(prefs, game_id, template: Template) -> None:
-    data = _slot(prefs)
-    data[game_id or ""] = {"caption": asdict(template.caption) if template.caption else None,
-                           "title": asdict(template.title) if template.title else None,
-                           "teaser": bool(template.teaser)}
-    prefs.set(PREF_KEY, json.dumps(data))
+def game_styles(prefs, game_id) -> dict[str, TextStyle]:
+    """The look a newly added "caption" and "title" start with: the one an older build saved for the game
+    (the "reels/templates" pref, JSON by game id), else the default. It never adds an element."""
+    try:
+        saved = json.loads(prefs.get("reels/templates") or "{}").get(game_id or "")
+    except (ValueError, AttributeError):
+        saved = None
+    saved = saved if isinstance(saved, dict) else {}
+    return {kind: _style_of(saved.get(kind)) or default
+            for kind, default in (("caption", CAPTION_DEFAULT), ("title", TITLE_DEFAULT))}
 
 
 # --------------------------------------------------------------------------- edits (per reel, sidecar file)

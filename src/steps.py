@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
 )
 
 from . import games, pipeline, reel_elements, shorts, video_io, youtube
-from .reel_elements import overlay_of
 from .gui import APP_NAME, Worker, default_output, default_source, same, settings_file
 from .moments import Analysis, clock, find_moments
 from .moments.audio import track_count
@@ -107,7 +106,7 @@ class Prefs:
     and the app is back to new.
     """
 
-    GROUPS = ("app", "framing", "youtube", "shorts", "short", "moments", "reels")  # the last two are older builds' groups
+    GROUPS = ("app", "framing", "youtube", "shorts", "short", "moments", "reels")  # save() drops what older builds left in them
 
     def __init__(self) -> None:
         self.settings = QSettings(str(settings_file()), QSettings.Format.IniFormat)
@@ -128,10 +127,7 @@ class Prefs:
         self.register("framing/mode", "bars", lambda v: v if v in ("bars", "webcam") else "bars")   # an old "follow" -> bars
         self.register("framing/cam_rect", "")    # "x,y,w,h" normalized; "" = the game's default
         self.register("framing/game_rect", "")
-        self.register("shorts/teaser", False, _flag)
-        # captions / title / none; an older build's Captions checkbox (shorts/captions) is read as the first or last
-        self.register("shorts/overlay", "captions", lambda v: overlay_of(v, _flag(v)), legacy="shorts/captions")
-        self.register("reels/templates", "")     # JSON, one template per game (reel_elements): only the start of a reel with none of its own
+        self.register("reels/templates", "")     # an older build's per-game styles (reel_elements.game_styles)
 
     def register(self, key: str, default, cast=str, legacy: str | None = None) -> None:
         self.defaults[key] = default
@@ -1709,7 +1705,8 @@ class ShortsStep(Step):
         right.addWidget(self.clip_list, 1)
         self.panel = ReelsPanel(prefs)
         self.panel.framing_changed.connect(self._framing_changed)
-        self.panel.template_changed.connect(self._show_overlay)
+        self.panel.template_changed.connect(self._template_changed)
+        self.panel.element_selected.connect(self._show_overlay)
         self.panel.reel_changed.connect(self._reel_changed)
         self.panel.pick_requested.connect(lambda: self.panel.pick_at(self.player.file_position()))
         self.player.bar.teaser_drag_begin.connect(self._drag_begin)
@@ -1873,7 +1870,14 @@ class ShortsStep(Step):
     def _show_overlay(self) -> None:
         if self.analysis is not None and self.panel.item is not None:
             self.player.set_template(self.panel.template, self.panel.title_text(),
-                                     self.analysis.player_words, self.analysis.subtitles)
+                                     self.analysis.player_words, self.analysis.subtitles,
+                                     editing=self.panel.current_kind() == "caption")
+
+    def _template_changed(self) -> None:
+        if self.file_button.isChecked():         # like framing: seen on the preview, not on a finished file
+            self.preview_button.setChecked(True)
+            self._show_row(self.clip_list.currentRow(), play=self.player.playing())
+        self._show_overlay()
 
     def _reel_changed(self) -> None:
         """The teaser was added, removed or moved: the preview plays the new pieces, from the teaser."""
@@ -1933,7 +1937,7 @@ class ShortsStep(Step):
         source, dest = self.analysis.path, self._dest()
         items = [self._item(r) for r in rows]
         words, subtitles = self.analysis.player_words, self.analysis.subtitles
-        mode, template, edits = self.prefs.get("framing/mode"), self.panel.legacy, self.panel.edits
+        mode, edits = self.prefs.get("framing/mode"), self.panel.edits
         voice_info = self.analysis.voice or {}
         voice_track = voice_info.get("track") if voice_info.get("mode") == "track" else None
         self.prefs.set("app/dest", str(dest))
@@ -1953,8 +1957,8 @@ class ShortsStep(Step):
         self._set_mode("rendering")
 
         def job(log, progress):
-            return pipeline.make_shorts(source, items, dest, settings=settings, mode=mode, template=template,
-                                        edits=edits, words=words, subtitles=subtitles,
+            return pipeline.make_shorts(source, items, dest, settings=settings, mode=mode, edits=edits,
+                                        words=words, subtitles=subtitles,
                                         voice_track=voice_track, log=log, progress=progress, cancel=cancel)
 
         self.render_runner.start(job, cancel, self._rendered, self._render_failed, self._render_cancelled)

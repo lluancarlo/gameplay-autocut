@@ -1,4 +1,6 @@
-﻿import os
+﻿import json
+import os
+from dataclasses import asdict
 
 import pytest
 
@@ -22,8 +24,6 @@ def panel(app, tmp_path, monkeypatch):
     monkeypatch.setattr(steps, "settings_file", lambda: tmp_path / "s.ini")
     monkeypatch.setattr(reels_panel, "grab_frame", lambda path, *a: QPixmap(1920, 1080))
     prefs = steps.Prefs()
-    prefs.set("shorts/overlay", "none")
-    prefs.set("shorts/teaser", False)
     panel = reels_panel.ReelsPanel(prefs)
     panel.set_recording(tmp_path / "rec.mp4")
     panel.set_reel({"start": 100.0, "end": 130.0, "peak": 120.0, "best_at": None, "menus": [], "title": "Big jump"})
@@ -62,7 +62,7 @@ def test_a_style_change_is_saved_and_announced(panel):
     assert seen and panel.template.caption.x == 300 and panel.template.caption.color == "#ff0000"
     saved = reel_elements.load_edits(panel.recording)["100.00-130.00"].template
     assert saved.caption.x == 300 and saved.caption.color == "#ff0000"
-    assert reel_elements.load_template(panel.prefs, panel.prefs.get("app/game")).caption is None   # the legacy one is untouched
+    assert panel.prefs.get("reels/templates") == ""
 
 
 REEL_B = {"start": 200.0, "end": 230.0, "peak": 220.0, "best_at": None, "menus": [], "title": "Other"}
@@ -72,7 +72,7 @@ def test_elements_are_per_reel(panel):
     panel.cuts = [(100.0, 130.0), (200.0, 230.0)]
     panel.add_element("caption")
     panel.set_reel(REEL_B)
-    assert _kinds(panel) == [] and panel.template.caption is None          # reel B starts from the (empty) legacy
+    assert _kinds(panel) == [] and panel.template.caption is None          # reel B starts with nothing
     panel.add_element("title")
     panel.set_reel({"start": 100.0, "end": 130.0, "peak": 120.0, "best_at": None, "menus": [], "title": "Big jump"})
     assert _kinds(panel) == ["caption"]
@@ -82,18 +82,19 @@ def test_elements_are_per_reel(panel):
     assert _kinds(again) == ["title"]
 
 
-def test_a_new_reel_starts_from_the_legacy_template(panel):
+def test_a_new_reel_has_no_elements_whatever_an_older_build_saved(panel):
     style = reel_elements.TextStyle(x=10, y=20, size=33)
-    reel_elements.save_template(panel.prefs, panel.prefs.get("app/game"),
-                                reel_elements.Template(caption=style, title=None, teaser=True))
+    panel.prefs.set("reels/templates", json.dumps(
+        {panel.prefs.get("app/game"): {"caption": asdict(style), "title": None, "teaser": True}}))
     panel.reload()
-    assert _kinds(panel) == ["teaser", "caption"] and panel.template.caption == style
-    assert not reel_elements.sidecar(panel.recording).exists()              # nothing saved until the reel is edited
-    panel.caption_form.x_box.setValue(99)
-    own = reel_elements.load_edits(panel.recording)["100.00-130.00"].template
-    assert own.caption.x == 99 and own.caption.size == 33 and own.teaser
-    panel.add_element("title")
-    assert panel.template.title == reel_elements.TITLE_DEFAULT
+    assert _kinds(panel) == [] and panel.teaser_span() is None
+    panel._title_edited("Mine")                                             # edits without elements add none
+    assert _kinds(panel) == []
+    panel.add_element("caption")                                            # added: the look saved for the game
+    assert _kinds(panel) == ["caption"] and panel.template.caption == style
+    panel._remove_element()                                                 # the last one
+    assert _kinds(panel) == [] and reel_elements.load_edits(panel.recording)["100.00-130.00"].template == \
+        reel_elements.Template()
 
 
 def test_apply_to_all_reels(panel):
@@ -223,21 +224,15 @@ def test_the_bar_survives_no_width_and_no_length(app):
     bar.mouseMoveEvent(_Press(120))
 
 
-def test_templates_survive_prefs_save_and_older_prefs_seed_them(app, tmp_path, monkeypatch):
+def test_older_styles_survive_prefs_save_and_older_element_prefs_are_dropped(app, tmp_path, monkeypatch):
     from src import steps
 
     ini = tmp_path / "s.ini"
     monkeypatch.setattr(steps, "settings_file", lambda: ini)
-    ini.write_text("[shorts]\noverlay=title\nteaser=true\n", encoding="utf-8")
-    prefs = steps.Prefs()
-    seeded = reel_elements.load_template(prefs, "gta6")                  # an old user: title only, teaser on
-    assert seeded == reel_elements.Template(None, reel_elements.TITLE_DEFAULT, True)
-    reel_elements.save_template(prefs, "gta6", reel_elements.Template(reel_elements.CAPTION_DEFAULT, None, False))
-    prefs.save()
-    again = steps.Prefs()
-    assert reel_elements.load_template(again, "gta6") == reel_elements.Template(reel_elements.CAPTION_DEFAULT, None, False)
-    again.save()                                                         # saving again keeps it
-    assert reel_elements.load_template(steps.Prefs(), "gta6").caption is not None
+    ini.write_text('[shorts]\noverlay=title\nteaser=true\n[reels]\ntemplates="{\\"gta6\\": {}}"\n', encoding="utf-8")
+    steps.Prefs().save()
+    assert "overlay" not in ini.read_text(encoding="utf-8")
+    assert steps.Prefs().get("reels/templates") == '{"gta6": {}}'
 
 
 def test_stop_length_follows_the_pointer():

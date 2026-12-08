@@ -445,7 +445,6 @@ def reels(app, tmp_path, monkeypatch):
     monkeypatch.setattr(picks, "default_folder", lambda: tmp_path / "eval")   # never the real eval set
     prefs = steps.Prefs()
     prefs.set("framing/mode", "bars")
-    prefs.set("shorts/teaser", False)
     monkeypatch.setattr("src.reels_panel.grab_frame", lambda path: None)   # the recording is not a real file
     tab = steps.ShortsStep(prefs)
     analysis = _analysis(tmp_path)

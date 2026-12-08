@@ -33,6 +33,7 @@ class Short:
     end: float
     teaser_span: tuple[float, float] | None = None        # (start, stop) of the teaser, seconds in the recording
     captions: Path | None = None                          # .ass file, timed on the short's own timeline
+    title: Path | None = None                             # transparent PNG of the canvas (title_art), over the whole short
     segments: list[tuple[float, float]] = field(default_factory=list)  # what is kept of [start, end] (menus cut out); empty = all
     voice_track: int | None = None                        # the player's microphone track, when separate
     fade_s: float | None = None                           # teaser -> clip fade; 0 = dry cut; None = shorts.json teaser.fade_s
@@ -141,6 +142,11 @@ def render(source: Path, dest: Path, short: Short, settings: shorts.Settings, in
     if short.captions is not None:
         graph.append(f"[vc]{captions.filter_arg(short.captions)}[vs]")
         video_out = "vs"
+    if short.title is not None:                           # one picture, which overlay holds to the last frame
+        args += ["-i", str(short.title)]
+        graph.append(f"[{len(pieces)}:v]scale={settings.canvas_w}:{settings.canvas_h}[title];"
+                     f"[{video_out}][title]overlay=0:0[vt]")
+        video_out = "vt"
     if audio_tracks and acfg.get("loudness_lufs") is not None:
         # asetpts: loudnorm (3 s look-ahead) hands its first ~2.5 s on with squeezed timestamps -- 117 AAC
         # packets stamped 1 sample apart. ffmpeg plays through them, VLC drops them as late: the reel starts

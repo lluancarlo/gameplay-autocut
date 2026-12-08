@@ -1,4 +1,7 @@
-"""Reel elements: the per-game template, the per-reel edits sidecar, the teaser span clamps."""
+"""Reel elements: the game's styles, the per-reel edits sidecar, the teaser span clamps."""
+
+import json
+from dataclasses import asdict
 
 import pytest
 
@@ -7,44 +10,25 @@ from src.reel_elements import CAPTION_DEFAULT, TITLE_DEFAULT, ReelEdits, Templat
 
 
 class FakePrefs:
-    """What load/save_template use of steps.Prefs."""
+    """What game_styles uses of steps.Prefs."""
 
-    def __init__(self, **values):
-        self.values = {"shorts/overlay": "captions", "shorts/teaser": False, "reels/templates": "", **values}
+    def __init__(self, templates=""):
+        self.values = {"reels/templates": templates}
 
     def get(self, key):
         return self.values[key]
 
-    def set(self, key, value):
-        self.values[key] = value
 
-
-def test_template_round_trip_per_game():
-    prefs = FakePrefs()
+def test_an_older_game_template_only_gives_the_styles():
     style = TextStyle(x=100, y=200, size=50, color="#ff0000", border=3, border_color="#00ff00", font="Impact")
-    re_.save_template(prefs, "gta6", Template(caption=style, title=None, teaser=True))
-    re_.save_template(prefs, "other", Template(caption=None, title=TITLE_DEFAULT))
-    assert re_.load_template(prefs, "gta6") == Template(caption=style, title=None, teaser=True)
-    assert re_.load_template(prefs, "other") == Template(caption=None, title=TITLE_DEFAULT, teaser=False)
+    prefs = FakePrefs(json.dumps({"gta6": {"caption": asdict(style), "title": None, "teaser": True}}))
+    assert re_.game_styles(prefs, "gta6") == {"caption": style, "title": TITLE_DEFAULT}
+    assert re_.game_styles(prefs, "other") == {"caption": CAPTION_DEFAULT, "title": TITLE_DEFAULT}
 
 
-def test_template_with_no_game_has_its_own_slot():
-    prefs = FakePrefs()
-    re_.save_template(prefs, None, Template(teaser=True))
-    assert re_.load_template(prefs, "").teaser is True
-    assert re_.load_template(prefs, "gta6").teaser is False      # another game: nothing saved, the legacy pref
-
-
-def test_template_migrates_the_older_prefs():
-    assert re_.load_template(FakePrefs(), "g") == Template(CAPTION_DEFAULT, None, False)
-    assert re_.load_template(FakePrefs(**{"shorts/overlay": "title", "shorts/teaser": True}), "g") == \
-        Template(None, TITLE_DEFAULT, True)
-    assert re_.load_template(FakePrefs(**{"shorts/overlay": "none"}), "g") == Template(None, None, False)
-
-
-def test_a_broken_saved_value_falls_back():
-    prefs = FakePrefs(**{"reels/templates": "{not json"})
-    assert re_.load_template(prefs, "g") == Template(CAPTION_DEFAULT, None, False)
+@pytest.mark.parametrize("saved", ["", "{not json", "[1]", '{"g": 3}'])
+def test_a_broken_saved_value_falls_back(saved):
+    assert re_.game_styles(FakePrefs(saved), "g") == {"caption": CAPTION_DEFAULT, "title": TITLE_DEFAULT}
 
 
 def test_defaults_reproduce_the_old_look():
@@ -98,7 +82,7 @@ def test_transition_round_trips_and_old_sidecars_still_load(tmp_path):
     assert re_.load_edits(rec)["c"] == ReelEdits((1.0, 2.0), "t")
 
 
-def test_per_reel_elements_round_trip_and_legacy_fallback(tmp_path):
+def test_per_reel_elements_round_trip_and_none_without_them(tmp_path):
     rec = tmp_path / "rec.mp4"
     style = TextStyle(x=1, y=2, size=30, color="#00ff00")
     own = Template(caption=style, title=None, teaser=True)
@@ -106,11 +90,10 @@ def test_per_reel_elements_round_trip_and_legacy_fallback(tmp_path):
     re_.save_edits(rec, {"a": ReelEdits(None, "t", template=own), "b": only_template, "c": ReelEdits(title="x")})
     back = re_.load_edits(rec)
     assert back["a"].template == own and back["b"].template == Template() and back["c"].template is None
-    legacy = Template(CAPTION_DEFAULT, TITLE_DEFAULT, True)
-    assert re_.reel_template(back["a"], legacy) == own          # reel A has a caption
-    assert re_.reel_template(back["b"], legacy) == Template()   # reel B none
-    assert re_.reel_template(back["c"], legacy) == legacy       # an old-format entry: the legacy template
-    assert re_.reel_template(None, legacy) == legacy
+    assert re_.reel_template(back["a"]) == own              # reel A has a caption
+    assert re_.reel_template(back["b"]) == Template()       # reel B none
+    assert re_.reel_template(back["c"]) == Template()       # only a title text: no elements
+    assert re_.reel_template(None) == Template()
     re_.sidecar(rec).write_text('{"d": {"teaser": null, "title": "t", "elements": {"caption": {"bogus": 1}}}}',
                                 encoding="utf-8")
     assert re_.load_edits(rec)["d"].template == Template(None, None, False)     # an unreadable style = no caption

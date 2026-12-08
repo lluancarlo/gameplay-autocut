@@ -387,7 +387,6 @@ def make_shorts(
     *,
     settings: shorts.Settings | None = None,
     mode: str = "bars",
-    template: reel_elements.Template | None = None,
     edits: dict[str, reel_elements.ReelEdits] | None = None,
     words: list | None = None,
     subtitles: list | None = None,
@@ -399,18 +398,17 @@ def make_shorts(
     """Render each item ({start, end, peak, best_at, menus, title}) as a finished short: teaser, captions, title, framing.
 
     `edits` holds each reel's own elements (teaser, caption, title and their looks), keyed
-    reel_elements.key(start, end); `template` is only for a reel with none (no template = no elements).
+    reel_elements.key(start, end); a reel with none there has no elements.
 
     `menus` ([start, end) seconds the analysis took out as menus) are always cut, exactly at their edges;
     nothing else is: the clip's bounds, as set in step 2, are what the short keeps. voice_track is the player's own microphone track, which the game ducks under."""
-    from . import captions as caption_files, composer, config
+    from . import captions as caption_files, composer, config, title_art
     from .moments import audio
 
     cancel = cancel or video_io.Canceller()
     settings = settings or shorts.Settings.load()
     info = video_io.probe(source)
     tracks = audio.track_count(source)
-    fallback = template or reel_elements.Template()      # for the reels with no elements of their own
     edits = edits or {}
     dest_dir.mkdir(parents=True, exist_ok=True)
     total = sum(i["end"] - i["start"] for i in items) or 1.0
@@ -429,7 +427,7 @@ def make_shorts(
         short = composer.Short(start, end, voice_track=voice_track)
         best, segments = plan_pieces(item)
         reel_edits = edits.get(reel_elements.key(start, end))
-        template = reel_elements.reel_template(reel_edits, fallback)
+        template = reel_elements.reel_template(reel_edits)
         if template.teaser:
             short.teaser_span = reel_elements.teaser_span(start, end, best, reel_edits)
             short.fade_s = reel_elements.teaser_fade(reel_edits)
@@ -441,8 +439,8 @@ def make_shorts(
         title = (reel_edits.title if reel_edits and reel_edits.title is not None else item.get("title")) or ""
         short.captions = caption_files.write(
             config.DATA_DIR / "captions" / f"{dest.stem}.ass", start, end, caption=template.caption,
-            title=template.title, title_text=title, voice_words=words, subtitles=subtitles,
-            offset=short.teaser, pieces=short.pieces)
+            voice_words=words, subtitles=subtitles, offset=short.teaser, pieces=short.pieces)
+        short.title = title_art.write(config.DATA_DIR / "captions" / f"{dest.stem}.title.png", template.title, title)
         composer.render(source, dest, short, settings, info, mode=mode, audio_tracks=min(tracks, 4),
                         progress=share.counting(), cancel=cancel)
         share.done()

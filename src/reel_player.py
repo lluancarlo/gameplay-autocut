@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVB
 
 from PySide6.QtGui import QFont, QFontMetricsF, QPainterPath
 
-from . import captions, shorts
+from . import captions, shorts, title_art
 from .reel_elements import Template, TextStyle
 from .timeline_view import clock
 
@@ -33,6 +34,9 @@ SETTLE_S = 0.3             # after a seek, how long a stale position is not take
 TEASER_COLOR = QColor(241, 194, 27)
 PIECE_COLOR = QColor(69, 137, 255)
 FILE_COLOR = QColor(36, 161, 72)
+# shown while the caption's style is being set up and the playhead has no caption of its own: preview only
+SAMPLE_CAPTION = [("SAMPLE", False), ("CAPTION", True), ("TEXT", False)]
+SAMPLE_HOLD_S = 2.0        # while playing, how long the sample stays after a style change
 
 
 EDGE_PX = 5                # how close to the teaser's right edge the pointer grabs it
@@ -175,11 +179,30 @@ def _outlined(painter: QPainter, x: float, baseline: float, text: str, font: QFo
     painter.drawPath(path)
 
 
-def _font(style: TextStyle, size: int | None = None) -> QFont:
+def _font(style: TextStyle) -> QFont:
+    """The style's font as large as the render draws it: an ASS font size is the line height (ascent +
+    descent), a Qt pixel size the em square, which is up to 1.5 times smaller."""
     font = QFont(style.font)
     font.setBold(True)
-    font.setPixelSize(size or style.size)
+    font.setPixelSize(1000)
+    font.setPixelSize(max(1, round(style.size * 1000 / QFontMetricsF(font).height())))
     return font
+
+
+def _wrap(voice: list[tuple[str, bool]], metrics: QFontMetricsF, room: float) -> list[list[tuple[str, bool]]]:
+    """The caption's words in lines at most `room` wide, as libass's smart wrapping does it: as few lines as
+    possible, as even as possible, the upper one the longer. A single word is never broken."""
+    n = len(voice)
+    for count in range(1, n + 1):
+        fits = []
+        for cuts in combinations(range(1, n), count - 1):
+            rows = [voice[a:b] for a, b in zip((0, *cuts), (*cuts, n))]
+            widths = [metrics.horizontalAdvance(" ".join(word for word, _now in row)) for row in rows]
+            if max(widths) <= room:
+                fits.append(((max(widths), [-w for w in widths]), rows))
+        if fits:
+            return min(fits, key=lambda fit: fit[0])[1]
+    return [[word] for word in voice]
 
 
 def _baseline(metrics: QFontMetricsF, centre_y: float) -> float:
@@ -201,28 +224,18 @@ def draw_overlay(painter: QPainter, target: QRectF, settings: shorts.Settings, *
     painter.translate(target.topLeft())
     painter.scale(target.width() / cw, target.height() / ch)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    if title is not None and title_text:
-        font = _font(title)
-        metrics = QFontMetricsF(font)
-        rows = captions.wrap_title(title_text, captions.title_width(title.size))
-        for n, row in enumerate(rows):
-            y = title.y + (n - (len(rows) - 1) / 2) * metrics.height()
-            _outlined(painter, title.x - metrics.horizontalAdvance(row) / 2, _baseline(metrics, y), row, font,
-                      QColor(title.color), QColor(title.border_color), title.border)
     if caption is not None and voice:
-        text = " ".join(word for word, _now in voice)
-        size = caption.size
-        width = QFontMetricsF(_font(caption)).horizontalAdvance(text)
-        if width > cw - 120:                                   # one line: shrink to fit
-            size = max(30, int(size * (cw - 120) / width))
-        font = _font(caption, size)
+        font = _font(caption)
         metrics = QFontMetricsF(font)
-        x = caption.x - metrics.horizontalAdvance(text) / 2
-        for word, now in voice:
-            _outlined(painter, x, _baseline(metrics, caption.y), word, font,
-                      QColor("#" + captions.YELLOW) if now else QColor(caption.color),
-                      QColor(caption.border_color), caption.border)
-            x += metrics.horizontalAdvance(word + " ")
+        rows = _wrap(voice, metrics, cw - 120)                 # the ASS style's side margins
+        for n, row in enumerate(rows):
+            y = caption.y + (n - (len(rows) - 1) / 2) * metrics.height()
+            x = caption.x - metrics.horizontalAdvance(" ".join(word for word, _now in row)) / 2
+            for word, now in row:
+                _outlined(painter, x, _baseline(metrics, y), word, font,
+                          QColor("#" + captions.YELLOW) if now else QColor(caption.color),
+                          QColor(caption.border_color), caption.border)
+                x += metrics.horizontalAdvance(word + " ")
     if game:
         font = QFont("Arial")
         font.setPixelSize(52)
@@ -234,6 +247,8 @@ def draw_overlay(painter: QPainter, target: QRectF, settings: shorts.Settings, *
         painter.fillRect(used.adjusted(-12, -6, 12, 6), QColor(0, 0, 0, 150))
         painter.setPen(QColor(240, 240, 240))
         painter.drawText(box, int(flags.value if hasattr(flags, "value") else flags), game)
+    if title is not None and title_text:                       # last: on top, as in the render
+        title_art.draw(painter, title, title_text)
     painter.restore()
 
 
@@ -402,6 +417,8 @@ class ReelPlayer(QWidget):
         self._words = self._subtitles = None
         self._groups: list[list] = []
         self._lines: list = []
+        self._editing = False          # the caption's style is being set up (set_template)
+        self._sample_until = 0.0
         self.placeholder = "Pick a reel"
         self.frame_s = 1 / 30
         self._piece = 0
@@ -445,6 +462,7 @@ class ReelPlayer(QWidget):
         self.player.setVideoSink(self.sink)
         self.sink.videoFrameChanged.connect(self._frame)
         self.player.playbackStateChanged.connect(lambda _s: self._show_state())
+        self.player.playbackStateChanged.connect(lambda _s: self.canvas.update())   # the sample caption comes or goes
         self.player.durationChanged.connect(self._duration)
         self.player.mediaStatusChanged.connect(self._status)
         self.timer = QTimer(self)
@@ -481,10 +499,14 @@ class ReelPlayer(QWidget):
         self._duration(self.player.duration())
 
     def set_template(self, template: Template, title: str = "", words: list | None = None,
-                     subtitles: list | None = None) -> None:
+                     subtitles: list | None = None, editing: bool = False) -> None:
         """What the preview writes over the picture, as the render will: the template's caption (from
         `words`, the voice words, and `subtitles`, the game's) and title (the text `title`) in their styles.
-        Call it again whenever a style, an element or the title changes; it repaints at once."""
+        Call it again whenever a style, an element or the title changes; it repaints at once.
+        `editing`: the caption's style is being set up, so a sample is drawn where there is no caption to see."""
+        if template.caption != self.template.caption:
+            self._sample_until = time.monotonic() + SAMPLE_HOLD_S
+        self._editing = editing
         self.template, self.title = template, title
         if template.caption is not None and (words is not self._words or subtitles is not self._subtitles):
             self._words, self._subtitles = words, subtitles
@@ -494,12 +516,16 @@ class ReelPlayer(QWidget):
 
     def overlay_now(self) -> dict:
         """draw_overlay's caption text at the playhead (the title needs no playhead)."""
-        if self.file_mode or self.reel is None:
+        if self.file_mode or self.reel is None or self.template.caption is None:
             return {}
-        if self.template.caption is not None and not (self.reel.teaser and self._piece == 0):   # no captions in the teaser
+        voice = game = None
+        if not (self.reel.teaser and self._piece == 0):                          # no captions in the teaser
             voice, game = captions.caption_at(self._groups, self._lines, self._file_pos)
-            return {"voice": voice, "game": game}
-        return {}
+        # a lone word is the one being said, all yellow: it would not show the font colour either
+        if self._editing and (voice is None or len(voice) < 2) \
+                and (not self.playing() or time.monotonic() < self._sample_until):
+            voice = SAMPLE_CAPTION
+        return {"voice": voice, "game": game} if voice or game else {}
 
     def set_framing(self, settings: shorts.Settings, mode: str) -> None:
         self.settings, self.mode = settings, mode

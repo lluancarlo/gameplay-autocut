@@ -1,22 +1,17 @@
 """Text on video: captions, the title, or nothing -- the option, the title's wrapping and ASS, the preview."""
 
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from src import captions, reel_elements, shorts  # noqa: E402
+from src import captions, shorts  # noqa: E402
 from src.moments.speech import Word  # noqa: E402
 from src.reel_elements import CAPTION_DEFAULT, TITLE_DEFAULT, Template, TextStyle  # noqa: E402
-
-
-def test_overlay_option_and_old_checkbox():
-    assert reel_elements.overlay_of("title") == "title"
-    assert reel_elements.overlay_of("NONE") == "none"
-    assert reel_elements.overlay_of("", True) == "captions"      # an older build's Captions ticked
-    assert reel_elements.overlay_of("", False) == "none"         # ... and unticked
-    assert reel_elements.overlay_of("nonsense", True) == "captions"
 
 
 def test_title_wraps_to_three_lines_at_most():
@@ -27,28 +22,44 @@ def test_title_wraps_to_three_lines_at_most():
     assert captions.wrap_title("  ") == []
 
 
-def test_title_ass_is_at_the_style_position_for_the_whole_reel(tmp_path):
-    style = TextStyle(x=300, y=222, size=50, color="#ff8000", border=4, border_color="#102030", font="Impact")
-    path = captions.write(tmp_path / "t.ass", 0, 20, title=style, title_text="Crazy chase {x}\nover the bridge", offset=1.5)
-    text = path.read_text(encoding="utf-8")
-    assert "0:00:00.00,0:00:22.50,Title" in text and "\\N" in text and "{x}" not in text
-    assert "\\pos(300,222)" in text
-    assert "Style: Title,Impact,50,&H000080FF,&H0000FFFF,&H00302010," in text      # font, size, colour (BGR), outline colour
-    assert ",1,4,2,5,60,60,0,1" in text                                           # outline 4, centred (an5)
-    assert captions.write(tmp_path / "e.ass", 0, 5, title=style, title_text=" ") is None
-    assert captions.write(tmp_path / "n.ass", 0, 5, title_text="No style, no title") is None
-    assert captions.filter_arg(path).startswith("ass='")
+def test_title_png_is_canvas_sized_in_colour_at_the_style_position(tmp_path):
+    QtGui = pytest.importorskip("PySide6.QtGui")
+    if sys.platform != "win32":
+        pytest.skip("needs the Windows emoji font")
+    # In its own process, as a headless render: no QGuiApplication yet, off the main thread. (This one's
+    # "offscreen" platform has no fonts at all.)
+    script = """
+import sys, threading
+from pathlib import Path
+from src import title_art
+from src.reel_elements import TextStyle
+out, style = Path(sys.argv[1]), TextStyle(x=300, y=900, size=80)
+def go():
+    title_art.write(out / "t.png", style, "Go \\U0001F525")
+    assert title_art.write(out / "e.png", style, " ") is None
+    assert title_art.write(out / "n.png", None, "No style, no title") is None
+thread = threading.Thread(target=go)
+thread.start()
+thread.join()
+"""
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, cwd=Path(__file__).parents[1])
+    image = QtGui.QImage(str(tmp_path / "t.png"))
+    assert (image.width(), image.height()) == (1080, 1920)
+    painted = [(x, y, image.pixelColor(x, y)) for y in range(0, 1920, 3) for x in range(0, 1080, 3)
+               if image.pixelColor(x, y).alpha() > 200]
+    assert painted and all(100 < x < 500 and 820 < y < 990 for x, y, _c in painted)
+    assert any(c.red() > 200 and c.blue() < 80 for _x, _y, c in painted)           # the flame keeps its colour
 
 
-def test_caption_and_title_share_one_file_and_no_header_patching(tmp_path):
+def test_caption_ass_is_at_the_style_position_in_its_colour(tmp_path):
     ws = [Word(1.0, 1.4, "oi", "pt")]
     caption = TextStyle(x=500, y=1500, size=80, color="#00ff00")
-    path = captions.write(tmp_path / "b.ass", 0, 10, caption=caption, title=TITLE_DEFAULT, title_text="Hi", voice_words=ws)
+    path = captions.write(tmp_path / "b.ass", 0, 10, caption=caption, voice_words=ws)
     text = path.read_text(encoding="utf-8")
-    assert "Style: Voice,Arial Black,80,&H0000FF00," in text and "Style: Title,Arial Black,64,&H00FFFFFF," in text
-    assert "\\pos(500,1500)" in text and "\\pos(540,150)" in text
+    assert "Style: Voice,Arial Black,80,&H0000FF00," in text and "\\pos(500,1500)" in text
     assert "{\\c&H00FF00&}" in text                      # the base colour comes back after the yellow word
     assert "{styles}" not in text and ",8,60,60,150,1" not in text
+    assert captions.filter_arg(path).startswith("ass='")
 
 
 def test_caption_at_the_playhead():
@@ -114,4 +125,17 @@ def test_player_picks_the_overlay_at_the_playhead(tmp_path):
     player.set_template(Template(caption=CAPTION_DEFAULT), "", [Word(11.5, 11.9, "oi", "pt")], [])
     assert player.overlay_now()["voice"] == [("OI", True)]
     player.set_template(Template())
+    assert player.overlay_now() == {}
+
+
+def test_sample_caption_only_while_the_style_is_set_up():
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    from src.reel_player import SAMPLE_CAPTION, Reel, ReelPlayer
+
+    player = ReelPlayer()
+    player.reel = Reel([(15.0, 16.0), (10.0, 20.0)], True)          # in the teaser, no words at all
+    player.set_template(Template(caption=CAPTION_DEFAULT), "", [], [], editing=True)
+    assert player.overlay_now()["voice"] == SAMPLE_CAPTION
+    player.set_template(Template(caption=CAPTION_DEFAULT), "", [], [])
     assert player.overlay_now() == {}

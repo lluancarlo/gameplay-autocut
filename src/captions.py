@@ -133,13 +133,13 @@ def game_events(lines: list[Line], pieces: list[tuple[float, float]], offset: fl
     return events
 
 
-def write(path: Path, start: float, end: float, *, caption: TextStyle | None = None, title: TextStyle | None = None,
-          title_text: str = "", voice_words: list | None = None, subtitles: list[dict] | None = None,
+def write(path: Path, start: float, end: float, *, caption: TextStyle | None = None,
+          voice_words: list | None = None, subtitles: list[dict] | None = None,
           offset: float = 0.0, pieces: list[tuple[float, float]] | None = None) -> Path | None:
     """The .ass for one short, or None when there is nothing to show. `pieces` are the parts of
     [start, end] the short keeps (menus cut out); times follow them. `caption` (a style) turns on the
-    voice words and the game's subtitles; `title` (a style) and a non-empty `title_text` show the title for
-    the whole short, `offset` (the teaser) included."""
+    voice words and the game's subtitles. The title is not here: libass draws emoji without their colours,
+    so title_art renders it."""
     pieces = pieces or [(start, end)]
     styles, events = [], []
     if caption is not None:
@@ -148,11 +148,6 @@ def write(path: Path, start: float, end: float, *, caption: TextStyle | None = N
         if game_lines(subtitles or []):
             styles.append(GAME_STYLE)
             events += game_events(game_lines(subtitles or []), pieces, offset)
-    rows = wrap_title(title_text, title_width(title.size)) if title is not None else []
-    if rows:
-        length = offset + sum(b - a for a, b in pieces)
-        styles.append(text_style("Title", title))
-        events.append(f"Dialogue: 1,{_time(0)},{_time(length + 1)},Title,,0,0,0,,{pos(title)}{{\\q2}}" + "\\N".join(rows))
     if not events:
         return None
     path.parent.mkdir(parents=True, exist_ok=True)

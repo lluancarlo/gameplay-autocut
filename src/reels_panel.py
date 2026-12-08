@@ -1,9 +1,8 @@
 """The right-hand panel of tab 4 (Make reels): framing, the reel's elements, and the properties of one element.
 
 Framing: prefs framing/*, applied live, the same for every reel. Elements (Teaser, Caption, Title) and all
-their properties belong to the selected reel and go to the recording's sidecar file; a reel with none yet
-starts from the game's legacy Template (Prefs). Every change is saved at once and announced by a signal;
-the tab updates the player.
+their properties belong to the selected reel and go to the recording's sidecar file; a reel has none until
+the user adds them. Every change is saved at once and announced by a signal; the tab updates the player.
 """
 
 from __future__ import annotations
@@ -359,11 +358,12 @@ class ReelsPanel(QWidget):
     template_changed = Signal()    # a style or the title text changed: repaint the overlay
     pick_requested = Signal()      # "Pick at playhead": the tab answers with pick_at(recording seconds)
     reel_changed = Signal()        # the teaser was added, removed or moved: the reel's pieces changed
+    element_selected = Signal()    # another element's properties are shown (current_kind)
 
     def __init__(self, prefs) -> None:
         super().__init__()
         self.prefs = prefs
-        self.legacy = reel_elements.Template()   # the game's older global template: where a fresh reel starts
+        self.styles = reel_elements.game_styles(prefs, prefs.get("app/game"))   # what a new caption / title looks like
         self.cuts: list[tuple[float, float]] = []   # (start, end) of every reel of the list, set by the tab
         self.recording = None
         self.edits: dict[str, ReelEdits] = {}
@@ -544,7 +544,7 @@ class ReelsPanel(QWidget):
         """The elements of the selected reel (none without a reel)."""
         if self.item is None:
             return reel_elements.Template()
-        return reel_elements.reel_template(self.edits.get(self._key()), self.legacy)
+        return reel_elements.reel_template(self.edits.get(self._key()))
 
     def has(self, kind: str) -> bool:
         return bool(getattr(self.template, kind))
@@ -586,8 +586,7 @@ class ReelsPanel(QWidget):
         if kind == "teaser":
             new = dataclasses.replace(self.template, teaser=True)
         else:
-            default = reel_elements.CAPTION_DEFAULT if kind == "caption" else reel_elements.TITLE_DEFAULT
-            new = dataclasses.replace(self.template, **{kind: getattr(self.legacy, kind) or default})
+            new = dataclasses.replace(self.template, **{kind: self.styles[kind]})
         self._set_template(new)
         self._template_edited(kind, select=kind)
 
@@ -702,6 +701,7 @@ class ReelsPanel(QWidget):
     def _element_selected(self, _row: int) -> None:
         self.empty_label.setText("Select an element." if self.element_list.count() else "Add an element to set it up.")
         self.stack.setCurrentIndex({None: 0, "teaser": 1, "caption": 2, "title": 3}[self.current_kind()])
+        self.element_selected.emit()
 
     def _style_edited(self, kind: str) -> None:
         form = self.caption_form if kind == "caption" else self.title_form
@@ -835,8 +835,8 @@ class ReelsPanel(QWidget):
     # -- what the tab tells the panel
 
     def reload(self) -> None:
-        """The game's legacy template is read again; the list and the forms show the selected reel's elements."""
-        self.legacy = reel_elements.load_template(self.prefs, self.prefs.get("app/game"))
+        """The game's styles are read again; the list and the forms show the selected reel's elements."""
+        self.styles = reel_elements.game_styles(self.prefs, self.prefs.get("app/game"))
         self._show_elements()
         if self.selector is not None:            # the game may have changed: so may its webcam
             self.selector.rect_n = self._cam_rect()
@@ -845,13 +845,13 @@ class ReelsPanel(QWidget):
 
     def _show_elements(self) -> None:
         template = self.template
-        self.caption_form.set_style(template.caption or self.legacy.caption or reel_elements.CAPTION_DEFAULT)
-        self.title_form.set_style(template.title or self.legacy.title or reel_elements.TITLE_DEFAULT)
+        self.caption_form.set_style(template.caption or self.styles["caption"])
+        self.title_form.set_style(template.title or self.styles["title"])
         kept = self.current_kind()
         self._refresh_elements(kept if kept and self.has(kept) else None)     # keep the element being edited
 
     def set_recording(self, path) -> None:
-        """The recording being cut (its frame, its sidecar edits); the game's template is read again."""
+        """The recording being cut (its frame, its sidecar edits); the game's styles are read again."""
         if path != self.recording:
             self.recording = path
             self.edits = reel_elements.load_edits(path) if path else {}
