@@ -65,10 +65,11 @@ def test_caption_ass_is_at_the_style_position_in_its_colour(tmp_path):
 def test_caption_at_the_playhead():
     ws = [Word(1.0, 1.4, "um", "pt"), Word(1.5, 1.9, "dois", "pt"), Word(9.0, 9.4, "fim", "pt")]
     groups = captions.chunks(ws)
-    assert captions.caption_at(groups, [], 1.6)[0] == [("UM", False), ("DOIS", True)]
-    assert captions.caption_at(groups, [], 5.0)[0] is None
+    assert captions.caption_at(groups, [], 1.6) == [("UM", False), ("DOIS", True)]
+    assert captions.caption_at(groups, [], 5.0) is None
     lines = captions.game_lines([{"t": 3.0, "text": "Hello"}])
-    assert captions.caption_at(groups, lines, 3.0)[1] == "Hello"
+    assert captions.caption_at(groups, lines, 3.0) == [("HELLO", False)]
+    assert captions.caption_at(groups, captions.game_lines([{"t": 1.5, "text": "Hello"}]), 1.6)[1] == ("DOIS", True)
 
 
 def _drawn(**what):
@@ -106,8 +107,8 @@ def test_preview_draws_the_title_at_its_style_position():
 
 
 def test_preview_draws_captions():
-    before, after = _drawn(caption=CAPTION_DEFAULT, voice=[("OLHA", False), ("ISSO", True)], game="Hello there")
-    assert _changed(before, after, 330, 480) and _changed(before, after, 60, 200)
+    before, after = _drawn(caption=CAPTION_DEFAULT, voice=[("OLHA", False), ("ISSO", True)])
+    assert _changed(before, after, 330, 480) and not _changed(before, after, 0, 300)
     same_before, same_after = _drawn(caption=CAPTION_DEFAULT)
     assert not _changed(same_before, same_after, 0, 480)
 

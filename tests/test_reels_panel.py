@@ -48,7 +48,7 @@ def test_add_and_remove_elements(panel):
     assert saved.caption and saved.title and saved.teaser
     panel.element_list.setCurrentRow(1)
     panel._remove_element()                            # the caption
-    assert _kinds(panel) == ["teaser", "title"] and [a.text() for a in panel.add_menu.actions()] == ["Caption"]
+    assert _kinds(panel) == ["teaser", "title"] and [a.text() for a in panel.add_menu.actions()] == ["Subtitles"]
     assert reel_elements.load_edits(panel.recording)["100.00-130.00"].template.caption is None
 
 

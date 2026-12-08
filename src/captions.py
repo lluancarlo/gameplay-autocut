@@ -1,11 +1,11 @@
 """Burned-in captions for a short, as an ASS subtitle file rendered by libass.
 
-Two kinds, in two places on the 1080x1920 canvas:
+Two kinds, both where and how the reel's Subtitles element says:
 
-  voice   the player's words, big, in the bottom bar, a few words at a time,
-          the word being said in yellow (karaoke, from Whisper's word timings).
-  game    the game's dialogue as GTA 6 subtitles it on screen (read by OCR), in
-          the top bar, so it stays readable once the frame is shrunk to fit.
+  voice   the player's words, a few at a time, the word being said in yellow
+          (karaoke, from Whisper's word timings).
+  game    the game's dialogue as GTA 6 subtitles it on screen (read by OCR),
+          shown while the player is not talking, so the two never overlap.
 
 Times are relative to the short's own timeline: `offset` shifts them when a
 teaser plays first.
@@ -32,7 +32,6 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-GAME_STYLE = "Style: Game,Arial,52,&H00F0F0F0,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,3,4,0,8,80,80,300,1"
 YELLOW = "FFFF00"   # #rrggbb of the word being said
 
 
@@ -122,14 +121,28 @@ def game_lines(subtitles: list[dict], hold: float = 2.0) -> list[Line]:
             lines[-1].text += " " + text
         else:
             lines.append(Line(sample["t"] - hold / 2, sample["t"] + hold / 2, text))
+    for line, following in zip(lines, lines[1:]):
+        line.end = min(line.end, following.start)     # one at a time: they share the same spot
     return lines
 
 
-def game_events(lines: list[Line], pieces: list[tuple[float, float]], offset: float) -> list[str]:
+def _spoken(group: list) -> tuple[float, float]:
+    """When a chunk of voice words is on screen."""
+    return group[0].start, max(group[-1].end, group[-1].start + 0.4)
+
+
+def game_events(lines: list[Line], words: list, pieces: list[tuple[float, float]], offset: float,
+                style: TextStyle) -> list[str]:
+    """The game's lines in the silences between the voice chunks of `words`, upper case like them."""
+    busy = [_spoken(group) for group in chunks([w for w in words if pieces[0][0] <= w.start < pieces[-1][1]])]
     events = []
     for line in lines:
-        for a, b in _place(line.start, line.end, pieces, offset):
-            events.append(f"Dialogue: 0,{_time(a)},{_time(b)},Game,,0,0,0,,{line.text}")
+        free = [(line.start, line.end)]
+        for lo, hi in busy:
+            free = [part for a, b in free for part in ((a, min(b, lo)), (max(a, hi), b)) if part[1] > part[0]]
+        for from_, to in free:
+            for a, b in _place(from_, to, pieces, offset):
+                events.append(f"Dialogue: 0,{_time(a)},{_time(b)},Voice,,0,0,0,,{pos(style)}{line.text.upper()}")
     return events
 
 
@@ -145,9 +158,7 @@ def write(path: Path, start: float, end: float, *, caption: TextStyle | None = N
     if caption is not None:
         styles.append(text_style("Voice", caption))
         events += voice_events(voice_words or [], pieces, offset, caption)
-        if game_lines(subtitles or []):
-            styles.append(GAME_STYLE)
-            events += game_events(game_lines(subtitles or []), pieces, offset)
+        events += game_events(game_lines(subtitles or []), voice_words or [], pieces, offset, caption)
     if not events:
         return None
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -177,20 +188,17 @@ def wrap_title(title: str, width: int = 20, lines: int = TITLE_LINES) -> list[st
     return rows
 
 
-def caption_at(groups: list[list], lines: list[Line], t: float) -> tuple[list[tuple[str, bool]] | None, str | None]:
-    """What the render shows at recording second `t`: the voice chunk as (word, is the one being said)
-    pairs, and the game's subtitle text; None for what is not there. `groups` is chunks(words)."""
+def caption_at(groups: list[list], lines: list[Line], t: float) -> list[tuple[str, bool]] | None:
+    """What the render shows at recording second `t`, as (word, is the one being said) pairs: the voice
+    chunk, else the game's line, else None. `groups` is chunks(words)."""
     from bisect import bisect_right
 
-    voice = None
     i = bisect_right([g[0].start for g in groups], t) - 1
-    if i >= 0:
-        group = groups[i]
-        if t < max(group[-1].end, group[-1].start + 0.4):
-            now = max(j for j, w in enumerate(group) if w.start <= t)
-            voice = [(_clean(w.text).upper(), j == now) for j, w in enumerate(group)]
+    if i >= 0 and t < _spoken(groups[i])[1]:
+        now = max(j for j, w in enumerate(groups[i]) if w.start <= t)
+        return [(_clean(w.text).upper(), j == now) for j, w in enumerate(groups[i])]
     game = next((line.text for line in lines if line.start <= t < line.end), None)
-    return voice, game
+    return [(word, False) for word in game.upper().split()] if game else None
 
 
 def filter_arg(path: Path) -> str:

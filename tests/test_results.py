@@ -41,12 +41,24 @@ def test_voice_captions_highlight_each_word(tmp_path):
     assert "{\\c&H00FFFF&}OLHA" in events[0] and "{\\c&HFFFFFF&}ISSO" not in events[0] and "ISSO" in events[1]
 
 
+from src.reel_elements import CAPTION_DEFAULT, TextStyle
+
+
 def test_game_subtitles_merge_and_clip():
     subs = [{"t": 10, "text": "Oi"}, {"t": 12, "text": "Oi"}, {"t": 30, "text": "Tchau"}]
     lines = captions.game_lines(subs)
     assert [l.text for l in lines] == ["Oi", "Tchau"]
     assert lines[0].end == 13
-    assert len(captions.game_events(lines, [(25, 40)], 0)) == 1
+    assert len(captions.game_events(lines, [], [(25, 40)], 0, CAPTION_DEFAULT)) == 1
+
+
+def test_game_subtitles_follow_the_style_and_give_way_to_the_voice():
+    style = TextStyle(x=200, y=900, size=50)
+    lines = captions.game_lines([{"t": 10, "text": "Oi"}])                      # 9 .. 11
+    events = captions.game_events(lines, [Word(9.5, 10.0, "eu", "pt")], [(0, 20)], 0, style)
+    assert [e.split(",")[1:4] for e in events] == [["0:00:09.00", "0:00:09.50", "Voice"],
+                                                   ["0:00:10.00", "0:00:11.00", "Voice"]]
+    assert all(e.endswith("{\pos(200,900)}OI") for e in events)
 
 
 def test_nothing_to_caption_writes_nothing(tmp_path):

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from itertools import combinations
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,7 +34,7 @@ TEASER_COLOR = QColor(241, 194, 27)
 PIECE_COLOR = QColor(69, 137, 255)
 FILE_COLOR = QColor(36, 161, 72)
 # shown while the caption's style is being set up and the playhead has no caption of its own: preview only
-SAMPLE_CAPTION = [("SAMPLE", False), ("CAPTION", True), ("TEXT", False)]
+SAMPLE_CAPTION = [("SAMPLE", False), ("SUBTITLE", True), ("TEXT", False)]
 SAMPLE_HOLD_S = 2.0        # while playing, how long the sample stays after a style change
 
 
@@ -190,19 +189,21 @@ def _font(style: TextStyle) -> QFont:
 
 
 def _wrap(voice: list[tuple[str, bool]], metrics: QFontMetricsF, room: float) -> list[list[tuple[str, bool]]]:
-    """The caption's words in lines at most `room` wide, as libass's smart wrapping does it: as few lines as
+    """The subtitle's words in lines at most `room` wide, as libass's smart wrapping does it: as few lines as
     possible, as even as possible, the upper one the longer. A single word is never broken."""
-    n = len(voice)
-    for count in range(1, n + 1):
-        fits = []
-        for cuts in combinations(range(1, n), count - 1):
-            rows = [voice[a:b] for a, b in zip((0, *cuts), (*cuts, n))]
-            widths = [metrics.horizontalAdvance(" ".join(word for word, _now in row)) for row in rows]
-            if max(widths) <= room:
-                fits.append(((max(widths), [-w for w in widths]), rows))
-        if fits:
-            return min(fits, key=lambda fit: fit[0])[1]
-    return [[word] for word in voice]
+    def fill(width: float) -> list[list[tuple[str, bool]]]:
+        rows: list[list[tuple[str, bool]]] = []
+        for word in voice:
+            if rows and metrics.horizontalAdvance(" ".join(w for w, _now in [*rows[-1], word])) <= width:
+                rows[-1].append(word)
+            else:
+                rows.append([word])
+        return rows
+
+    count, width = len(fill(room)), room
+    while width > 8 and len(fill(width - 8)) == count:       # the narrowest that needs no extra line
+        width -= 8
+    return fill(width)
 
 
 def _baseline(metrics: QFontMetricsF, centre_y: float) -> float:
@@ -212,13 +213,12 @@ def _baseline(metrics: QFontMetricsF, centre_y: float) -> float:
 
 def draw_overlay(painter: QPainter, target: QRectF, settings: shorts.Settings, *,
                  caption: TextStyle | None = None, title: TextStyle | None = None, title_text: str = "",
-                 voice: list[tuple[str, bool]] | None = None, game: str | None = None) -> None:
+                 voice: list[tuple[str, bool]] | None = None) -> None:
     """The text the render burns in, approximately, over the reel drawn into `target`.
 
     `caption` and `title` are the very TextStyles captions.write turns into ASS styles (position = centre of
     the text on the 1080x1920 canvas, size, colours, outline, font), so preview and render read one source.
-    voice: the caption's words as (word, is the one being said), the one being said in yellow;
-    game: the game's subtitle, drawn at the top as before."""
+    voice: the subtitle's words as (word, is the one being said), the one being said in yellow."""
     cw, ch = settings.canvas_w, settings.canvas_h
     painter.save()
     painter.translate(target.topLeft())
@@ -236,17 +236,6 @@ def draw_overlay(painter: QPainter, target: QRectF, settings: shorts.Settings, *
                           QColor("#" + captions.YELLOW) if now else QColor(caption.color),
                           QColor(caption.border_color), caption.border)
                 x += metrics.horizontalAdvance(word + " ")
-    if game:
-        font = QFont("Arial")
-        font.setPixelSize(52)
-        font.setBold(True)
-        box = QRectF(80, 300, cw - 160, 220)
-        painter.setFont(font)
-        flags = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
-        used = painter.boundingRect(box, int(flags.value if hasattr(flags, "value") else flags), game)
-        painter.fillRect(used.adjusted(-12, -6, 12, 6), QColor(0, 0, 0, 150))
-        painter.setPen(QColor(240, 240, 240))
-        painter.drawText(box, int(flags.value if hasattr(flags, "value") else flags), game)
     if title is not None and title_text:                       # last: on top, as in the render
         title_art.draw(painter, title, title_text)
     painter.restore()
@@ -518,14 +507,14 @@ class ReelPlayer(QWidget):
         """draw_overlay's caption text at the playhead (the title needs no playhead)."""
         if self.file_mode or self.reel is None or self.template.caption is None:
             return {}
-        voice = game = None
+        voice = None
         if not (self.reel.teaser and self._piece == 0):                          # no captions in the teaser
-            voice, game = captions.caption_at(self._groups, self._lines, self._file_pos)
+            voice = captions.caption_at(self._groups, self._lines, self._file_pos)
         # a lone word is the one being said, all yellow: it would not show the font colour either
         if self._editing and (voice is None or len(voice) < 2) \
                 and (not self.playing() or time.monotonic() < self._sample_until):
             voice = SAMPLE_CAPTION
-        return {"voice": voice, "game": game} if voice or game else {}
+        return {"voice": voice} if voice else {}
 
     def set_framing(self, settings: shorts.Settings, mode: str) -> None:
         self.settings, self.mode = settings, mode

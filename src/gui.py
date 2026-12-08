@@ -318,7 +318,7 @@ class MainWindow(QMainWindow):
         for step, name, tip in ((self.analyze_tab, "1  Analyze", "Choose a recording and find its clips"),
                                 (self.clips_tab, "2  Clips", "Watch the clips and fix their cuts"),
                                 (self.select_tab, "3  Select", "Choose which clips become reels"),
-                                (self.shorts_tab, "4  Make reels", "Framing, captions and render"),
+                                (self.shorts_tab, "4  Make reels", "Framing, subtitles and render"),
                                 (self.upload_tab, "5  Upload", "Post the reels to YouTube, scheduled one a day")):
             self.tabs.setTabToolTip(self.tabs.addTab(step, name), tip)
         self._current = self.ANALYZE

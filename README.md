@@ -37,7 +37,7 @@ The window has five tabs:
    ones that become reels; they turn yellow everywhere.
 4. **Make reels**: watch each reel as it will come out — a live 9:16 player with
    the framing (blurred bars, or webcam on top of the gameplay), the teaser and the menu jumps,
-   with play/pause, ±1 s, frame steps and a scrub bar. Pick captions (your voice +
+   with play/pause, ±1 s, frame steps and a scrub bar. Add subtitles (your voice +
    the game's dialogue) and an optional teaser that opens with the best second,
    then generate them all or just the one you are watching. A rendered reel plays
    in the same player ("Rendered reel"). The reel is exactly the cut you set in

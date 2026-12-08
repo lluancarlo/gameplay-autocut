@@ -21,7 +21,7 @@ from .gui import ZoomBar
 from .reel_elements import ReelEdits
 
 KINDS = ("teaser", "caption", "title")
-KIND_NAMES = {"teaser": "Teaser", "caption": "Caption", "title": "Title"}
+KIND_NAMES = {"teaser": "Teaser", "caption": "Subtitles", "title": "Title"}
 DEFAULT_CAM = (0.7, 0.0, 0.3, 0.3)
 MIN_CAM_PX = 16              # the smallest webcam box, in pixels of the recording
 
@@ -295,7 +295,7 @@ class ColorButton(QPushButton):
 
 
 class StyleForm(QGroupBox):
-    """Position, size, colours and font of Caption or Title (of the selected reel)."""
+    """Position, size, colours and font of Subtitles or Title (of the selected reel)."""
 
     changed = Signal()
 
