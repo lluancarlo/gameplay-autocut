@@ -12,17 +12,28 @@
 
 Gameplay AutoCut finds the best moments of a gameplay recording and turns the ones
 you pick into **1080×1920 vertical shorts** for YouTube Shorts, TikTok and Reels.
-It runs on Windows, entirely on your own PC, and is tuned for **GTA 6** for now.
+It runs on Windows, on your own PC, and is tuned for **GTA 6**; **WarDogs** is supported too.
 
-![Picking the best moments of a recording](docs/pick-clips.png)
+![The Channel section's Report page: view totals, the coach's advice and a table of videos](docs/channel-tab.png)
+![The Creation section's Analyze page: drop a recording, pick the game and find clips](docs/creation-tab.png)
+
+## Download
+
+Get `GameplayAutoCut.zip` from the [latest release](https://github.com/lluancarlo/gameplay-autocut/releases/latest),
+extract it to a folder and run `GameplayAutoCut.exe`. No installer, no Python, no ffmpeg; the first
+analysis downloads the AI models (~5 GB). The `.exe` is unsigned, so Windows SmartScreen warns on the
+first launch: the release page lists SHA-256 checksums and how to verify the download. To update,
+keep your `cache\` folder and put it beside the new `.exe`.
 
 ## How it works
 
-The window has two sections. **Creation** takes a recording to finished reels, step by step
-(Analyze, AI Moments, Select, Create); **Channel** posts them and shows how they do (Report, Upload):
+The window has two sections. **Creation** takes a recording to finished reels, step by step;
+**Channel** posts them and shows how they do. The app starts on Channel.
 
-1. **Analyze**: choose or drop a recording (it plays right there), pick the game,
-   then **Find clips** (the language of the titles and the minimum AI score, 5–10, are in
+### Creation
+
+1. **Analyze**: choose or drop a recording, or reopen a recent one (it plays right there),
+   pick the game (GTA 6, WarDogs or Other game), then **Find clips** (the language of the titles and the minimum AI score, 5–10, are in
    Settings). Gameplay AutoCut listens to the
    audio, looks at the picture 10 times a second and reads text on screen; a local
    AI then watches every candidate and scores it 0–10, with a title and a
@@ -34,41 +45,43 @@ The window has two sections. **Creation** takes a recording to finished reels, s
    **Edit cut** (it turns green), move its start and end (±0.5 s, at the playhead,
    or by dragging its edges), then Save.
 3. **Select**: every clip in a sortable table (score, AI score, title, description,
-   the AI's reason, what was detected, length…) with a preview player. Check the
-   ones that become reels; they turn yellow everywhere.
+   the AI's reason, what was detected, length…) with a preview player. Filter by AI score
+   or kind, and check the ones that become reels; they turn yellow everywhere.
 4. **Create**: watch each reel as it will come out — a live 9:16 player with
    the framing (blurred bars, or webcam on top of the gameplay), the teaser and the menu jumps,
-   with play/pause, ±1 s, frame steps and a scrub bar. Add subtitles (your voice +
-   the game's dialogue) and an optional teaser that opens with the best second,
-   then generate them all or just the one you are watching. A rendered reel plays
-   in the same player ("Rendered reel"). The reel is exactly the cut you set in
-   step 2 (AI Moments), with only menus (pause, map) taken out. The
-   sound is levelled for the platforms, and the game ducks under your mic. A `_titles.txt` and a
+   with play/pause, ±1 s, frame steps and a scrub bar. Each reel can have subtitles (your voice +
+   the game's dialogue), a title on screen and a teaser that opens with the best second.
+   Then generate them all or just the one you are watching. A rendered reel plays
+   in the same player ("Rendered reel"). The reel is the cut you set in
+   step 2 (AI Moments), with menus (pause, map) taken out. The
+   sound is levelled for the platforms, and the game ducks under your mic when the mic has its own
+   audio track. A `_titles.txt` and a
    `_shorts.json` are written next to them: titles and descriptions, ready to paste or to upload.
-5. **Upload**: opens once reels are generated. It plays the reel exactly as it will be sent;
-   each reel's title, description, day and hour are edited in one box (Save / Discard), and
-   the reels are uploaded to your channel, one a day by default
-   (see [Upload to YouTube](#upload-to-youtube)). When **Generate** finishes, the app goes there by itself.
 
-6. **Report**: always open, and the page the app starts on. Press **Refresh** to see your videos' numbers for the last
-   7, 28 or 90 days, sort them, and export a CSV (see [Channel reports](#channel-reports)).
+### Channel
 
-**Settings** (the gear at the bottom left, or Ctrl+,) holds what you set once: the language and minimum AI score, the folder
-the reels are saved to, the YouTube account (client file, Connect, Sign out), and how titles and
+- **Report**: always open. Press **Refresh** to see your videos' numbers for the last
+  7, 28 or 90 days, sort them, and export a CSV (see [Channel reports](#channel-reports)).
+- **Upload**: opens once reels are generated. It plays the reel exactly as it will be sent;
+  each reel's title, description, day and hour are edited in one box (Save / Discard), and
+  the reels are uploaded to your channel, one a day by default
+  (see [Upload to YouTube](#upload-to-youtube)). When **Generate** finishes, the app goes there by itself.
+
+**Settings** (the gear at the bottom left, or Ctrl+,) holds what you set once: the language (Auto-Detect, English, Italian or
+Portuguese) and minimum AI score, the YouTube account (client file, Connect, Sign out), and how titles and
 descriptions are posted, per game (**Youtube posts**: title pattern, prefix, tags, description, capitals). **Exit** in the same menu (Ctrl+Q) quits.
 
 Your voice is detected automatically, whether it is on its own audio track or
 mixed with the game. Say **"clipar agora"** while playing and the moment you just
 played becomes a clip, scored by the AI like the rest.
 
-**WarDogs** is supported too (pick it in Analyze): its map, scoreboard, death and round-end screens are cut, the facecam area is ignored when reading on-screen text, and the highlight review knows what is fun in a shooter. Its menu detector is trained from sparse labels (`tools/menu_detector.py --game wardogs train-sparse`).
-
-**Menus are cut out.** For GTA 6, pause menus, the map, settings, loading and save
-screens are detected and taken out before the best moments are found, so a quick
-map check in the middle of a chase no longer splits it in two. They are cut out of
-the shorts too, exactly at their edges. The HUD, the weapon wheel, the phone, shops
-and minigames are gameplay and stay. Other games: menus only lower the score, until
-they get their own detector (`tools/menu_detector.py`, `config/games.json`).
+**Menus are cut out.** For GTA 6 and WarDogs, menu screens are detected and taken out before
+the best moments are found, so a quick map check in the middle of a chase no longer splits it
+in two. They are cut out of the shorts too, exactly at their edges. In GTA 6 those are the pause
+menus, the map, settings, loading and save screens; the HUD, the weapon wheel, the phone, shops
+and minigames are gameplay and stay. In WarDogs they are the map, scoreboard, death and round-end
+screens; its facecam area is also ignored when reading on-screen text, and the AI review knows what
+is fun in a shooter. With **Other game**, menus only lower the score.
 
 ## Where your files are
 
@@ -83,8 +96,8 @@ recording. A recording that is renamed or moved is still recognized.
 
 Create also writes a `<recording>_shorts.json` next to the reels. Upload opens it, lets
 you edit titles, descriptions and dates, and uploads the shorts to your own channel,
-scheduled one a day. Tabs 5 and 6 are the only parts of the app that go online, and only
-when you press Connect, Upload or Refresh.
+scheduled one a day. Apart from downloading its models, the app goes online only for YouTube:
+when you press Connect, Upload or Refresh, and to check your sign-in when you open Upload.
 
 **One-time setup.** The app talks to YouTube through your own free Google Cloud
 project, so nothing goes through anyone else's servers:
@@ -112,17 +125,18 @@ Both files are kept in `cache\account\`. Never share or commit them.
 - The API cannot set the **game title** (the game shown under a Gaming video): set it
   in YouTube Studio.
 - **Settings → Youtube posts** is set per game. A title is posted as its **title pattern**, by default
-  `$PREFIX $TITLE $TAGS`: the prefix (`GTA6`, `WARDOGS`), the title typed in Upload, then as many
+  `$PREFIX $TITLE $TAGS`: the prefix (`GTA6`, `WARDOGS`), the title typed in Upload (in capitals
+  unless you turn that off), then as many
   hashtags from the tags as fit in 100 characters. Upload shows the result under the title, and uses
   the settings of the game the reels were made from.
 - The **description** there is what every reel of that game starts with in Upload (empty: it starts
   empty). It applies to reels generated afterwards.
-- Default tags, category, publish time, the made-for-kids and altered-content
-  answers live in `config/youtube.json`.
+- The starting tags and prefixes, category, publish time and the made-for-kids and altered-content
+  answers live in `config/youtube.json` (in the built app, `_internal\config\youtube.json`).
 
 ## Channel reports
 
-Totals and a per-video table (up to the 200 most viewed), with **Shorts only** as a filter.
+The last numbers read stay on screen the next time you open the app. You get totals and a per-video table (up to the 200 most viewed), with **Shorts only** as a filter.
 The ★ columns are the ones worth improving: how many stayed, average percentage viewed,
 likes and subscribers per 1,000 engaged views. "Stayed" is engaged views ÷ views, a rough
 stand-in for Studio's "Stayed to watch", which the API does not provide. YouTube's numbers
@@ -130,17 +144,17 @@ run 2–3 days behind.
 
 The **coach** panel names one thing to work on, shows the Shorts that do it best and worst,
 and the table's Coach column flags weak or strong openings, replays and liked-but-unseen
-videos, each compared with your own typical Short of the same game (the `[GAME]` tag at the
-start of a title). It needs 5 Shorts with 30 views or more. A second line points out a gap
+videos, each compared with your own typical Short of the same game (a `[GAME]` tag at the
+start of a title, else the game noted at upload). It needs 5 Shorts with 30 views or more. A second line points out a gap
 in posting, falling or rising reach, or a video worth a follow-up. Its cut-offs and texts
 are in `config/coach.json` (in the built app, `_internal\config\coach.json`).
 Under it, the app's own local AI (the clip review model, offline) adds a suggestion: it
 first describes the opening frames of your best and weakest reels without knowing how they
 did, then says what differs and what to try. It uses 3 frames of the reel's file when it is
 still on the PC, else the first-frame picture YouTube serves for the video. It can be wrong.
-From now on the app also notes how each reel was made (length, teaser, subtitles, title,
-framing, kind of moment) and keeps it per uploaded video in
-`cache\channel\history.json`. If you connected before this page existed, press **Reconnect** once.
+The app also notes how each reel it uploads was made (length, teaser, subtitles, title,
+framing, kind of moment) in `cache\channel\history.json`. If Refresh says the sign-in does not
+include reports, press **Reconnect** in Settings.
 
 ## Run from source
 
@@ -164,7 +178,7 @@ recording that was analysed before opens almost instantly.
 
 ```
 python tools\build.py                     # -> publish\, keeping its cache\
-publish\GameplayAutoCut.exe --self-test   # checks every model; writes cache\self-test.json
+publish\GameplayAutoCut.exe --self-test   # checks the bundle; writes cache\self-test.json
 ```
 
 The app is portable: everything it makes is in `cache\`, next to the `.exe`. Delete the
@@ -174,13 +188,13 @@ app's folder and nothing is left behind.
 
 | Part | Used for |
 |---|---|
-| ffmpeg (imageio-ffmpeg) | decoding, cutting, NVENC encoding |
+| ffmpeg (imageio-ffmpeg) | decoding, cutting, encoding (NVENC on NVIDIA, else x264) |
 | Whisper (faster-whisper) | speech and its language |
 | CED (sherpa-onnx) | sounds: gunfire, engines, sirens, crashes, shouts |
 | SigLIP 2 (ONNX Runtime, DirectML) | what the picture shows; menus, maps and pause screens |
 | RapidOCR | text on screen ("A polícia está procurando você", subtitles…) |
-| Qwen3-VL-4B (llama.cpp) | the AI review of the best moments |
-| PySide6 | the window |
+| Qwen3-VL-4B (llama.cpp) | the AI review of the best moments, and the coach's suggestion |
+| PySide6, QtAwesome | the window and its icons |
 | google-auth-oauthlib | signing in to YouTube and uploading |
 
 Tuning lives in `config/moments.json` and `config/shorts.json`; the supported games in `config/games.json`. The design notes
@@ -191,8 +205,9 @@ are in [`docs/ai-highlights/`](docs/ai-highlights/).
 ```
 python find-moments.py recording.mp4          # table of the best moments (--game other: no menu cuts)
 python make-short.py clip.mp4                 # one clip -> vertical short
-python -m pytest -q                           # tests
+python -m pytest tests -q                     # tests
 python tools/menu_detector.py train|test      # build / score a game's menu detector from eval/ labels
+python tools/menu_detector.py --game wardogs train-sparse   # WarDogs: train from sparse frame labels
 ```
 
 ## License
