@@ -21,6 +21,12 @@ on:
       - master
     tags:
       - "v*"
+    # A push that only touches these makes no new version. A push with anything
+    # else in it still does, and GitHub ignores path filters for tag pushes.
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - LICENSE
   workflow_dispatch:
 
 permissions:
