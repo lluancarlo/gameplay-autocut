@@ -294,10 +294,12 @@ class MainWindow(QMainWindow):
         self.select_tab = SelectTab(self.prefs, self.session)
         self.shorts_tab = ShortsTab(self.prefs)
         from .channel_tab import ChannelTab
+        from .cooldown import Cooldown
         from .upload_tab import UploadTab
 
-        self.upload_tab = UploadTab(self.prefs)
-        self.channel_tab = ChannelTab(self.prefs)
+        cooldown = Cooldown(self)             # one for both Refresh buttons: they use the same YouTube quota
+        self.upload_tab = UploadTab(self.prefs, cooldown)
+        self.channel_tab = ChannelTab(self.prefs, cooldown)
         self.analyze_tab.game_combo.currentIndexChanged.connect(lambda _i: self.upload_tab.apply_defaults())
         self.steps = (self.analyze_tab, self.clips_tab, self.select_tab, self.shorts_tab, self.upload_tab,
                       self.channel_tab)
@@ -328,8 +330,6 @@ class MainWindow(QMainWindow):
         from .settings_dialog import SettingsDialog
 
         self.settings_dialog = SettingsDialog(self, self.prefs, self.analyze_tab, self.shorts_tab, self.upload_tab)
-        self.upload_tab.settings_requested.connect(self.open_settings)
-        self.channel_tab.settings_requested.connect(self.open_settings)
         self._build_menu()
         self._build_status_bar()
         self._update_tabs()

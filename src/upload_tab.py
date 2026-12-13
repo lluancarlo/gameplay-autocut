@@ -25,6 +25,7 @@ from . import games, library, theme, thumbnails, video_io, youtube
 from .gui import APP_NAME
 from .online_video import OnlineVideo
 from .reel_player import ReelPlayer
+from .cooldown import Cooldown
 from .steps import JobRunner, Prefs, Step, _elastic, _primary
 
 FIRST, FILE, TITLE, WHEN, STATUS = range(5)
@@ -48,10 +49,9 @@ class UploadTab(Step):
     """The Upload page: the video list, a short's titles and dates, and the upload."""
 
     uploaded = Signal(int, object)      # (row, YouTube's video resource), sent from the worker thread
-    settings_requested = Signal()       # the account lives in Settings
     account_changed = Signal(str)       # the account line, for the Settings dialog
 
-    def __init__(self, prefs: Prefs) -> None:
+    def __init__(self, prefs: Prefs, cooldown: Cooldown | None = None) -> None:
         super().__init__()
         self.prefs = prefs
         self._file_defaults = youtube.Defaults.load()          # config/youtube.json
@@ -74,6 +74,8 @@ class UploadTab(Step):
         self.runner.progress.connect(self._progress)
         self.account_runner = JobRunner(self)
         self.sync_runner = JobRunner(self)              # reading the channel's videos
+        self.cooldown = cooldown or Cooldown(self)
+        self.cooldown.changed.connect(self._gate_refresh)
         self.uploaded.connect(self._one_uploaded)
 
         layout = QHBoxLayout(self)
@@ -101,15 +103,9 @@ class UploadTab(Step):
         self.connect_button.clicked.connect(self._connect)
         self.signout_button = QPushButton("Sign out")
         self.signout_button.clicked.connect(self._sign_out)
-        settings_button = QPushButton("Settings…")
-        settings_button.setIcon(theme.icon("fa6s.gear"))
-        settings_button.setToolTip("Account and Youtube posts: Settings")
-        settings_button.clicked.connect(self.settings_requested.emit)
-        header.row.addWidget(settings_button)
-        self.refresh_button = QPushButton("Refresh")
-        self.refresh_button.setIcon(theme.icon("fa6s.rotate"))
+        self.refresh_button = _primary("Refresh")
         self.refresh_button.setToolTip("Read your channel's videos from YouTube")
-        self.refresh_button.clicked.connect(self.sync)
+        self.refresh_button.clicked.connect(self._refresh_clicked)
         header.row.addWidget(self.refresh_button)
         right.addWidget(self.account_label)
 
@@ -377,6 +373,16 @@ class UploadTab(Step):
         old, self.videos = self.videos, youtube.VideoList.load()
         self.videos.keep_uploads(old)
 
+    def _refresh_clicked(self) -> None:
+        self.cooldown.start()
+        self.sync()
+
+    def _gate_refresh(self) -> None:
+        """Closed while the channel is read or written to, and during the pause after a Refresh."""
+        busy = self.sync_runner.busy() or self.runner.busy()
+        self.refresh_button.setEnabled(not busy and not self.cooldown.remaining())
+        self.refresh_button.setText(self.cooldown.label())
+
     def sync(self) -> None:
         """Bring the list up to date with the channel, in the background."""
         if not youtube.TOKEN_FILE.is_file() or self.sync_runner.busy() or self.runner.busy():
@@ -411,7 +417,7 @@ class UploadTab(Step):
 
     def _sync_state(self) -> None:
         """Upload waits for the read: it must not mark a video posted meanwhile as removed."""
-        self.refresh_button.setEnabled(not self.sync_runner.busy() and not self.runner.busy())
+        self._gate_refresh()
         self._refresh_go()
 
     def _refill(self) -> None:
@@ -864,8 +870,9 @@ class UploadTab(Step):
         self.cancel_button.setVisible(on)
         self.cancel_button.setEnabled(on)
         self.go_button.setVisible(not on)
-        for widget in (self.table, self.locate_button, self.refresh_button):
+        for widget in (self.table, self.locate_button):
             widget.setEnabled(not on)
+        self._gate_refresh()
         self._show_account()
         self._refresh_go()
         self._row_changed(self.table.currentRow())

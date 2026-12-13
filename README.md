@@ -108,6 +108,8 @@ Everything is in one list, the most recent day first:
 The channel is read when you connect, when you first open Upload and when you press **Refresh**.
 Apart from downloading its models, the app goes online only for YouTube: when you connect, and on
 the Channel pages.
+After a **Refresh** (or a change of period on Report), both Refresh buttons count down 30 seconds
+before they can be used again, to stay within YouTube's limits.
 
 **One-time setup.** The app talks to YouTube through your own free Google Cloud
 project, so nothing goes through anyone else's servers:
