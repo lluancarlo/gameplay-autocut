@@ -19,12 +19,13 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
+from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from PySide6.QtGui import QFont, QFontMetricsF, QPainterPath
 
 from . import captions, shorts, title_art
+from .audio_output import default_audio_output
 from .reel_elements import Template, TextStyle
 from .timeline_view import clock
 
@@ -447,7 +448,7 @@ class ReelPlayer(QWidget):
         layout.addLayout(controls)
 
         self.player = QMediaPlayer(self)
-        self.audio = QAudioOutput(self)
+        self.audio = default_audio_output(self)
         self.player.setAudioOutput(self.audio)
         self.sink = QVideoSink(self)
         self.player.setVideoSink(self.sink)

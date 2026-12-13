@@ -19,7 +19,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, QThread, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPainter, QPen, QShortcut, QValidator
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import pipeline, video_io
+from ..audio_output import default_audio_output
 from ..gui import APP_NAME, Worker, default_source, settings_file
 from ..moments.audio import track_count
 from . import runner
@@ -467,7 +468,7 @@ class EvaluationTab(QWidget):
         split.setSizes([640, 460])
 
         self.player = QMediaPlayer(self)
-        self.audio = QAudioOutput(self)
+        self.audio = default_audio_output(self)
         self.player.setAudioOutput(self.audio)
         self.player.setVideoOutput(self.video)
         self.player.positionChanged.connect(self._position_changed)

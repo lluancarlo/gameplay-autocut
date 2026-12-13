@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import games, library, pipeline, reel_elements, shorts, theme, video_io, youtube
+from .audio_output import default_audio_output
 from .gui import APP_NAME, Worker, default_source, same, settings_file
 from .moments import Analysis, clock, find_moments
 from .moments.audio import track_count
@@ -458,7 +459,7 @@ class AnalyzeTab(Step):
         play_row.addWidget(self.position_label)
         inner.addWidget(self.play_box)
         self.player = QMediaPlayer(self)
-        self.player_audio = QAudioOutput(self)
+        self.player_audio = default_audio_output(self)
         self.player.setAudioOutput(self.player_audio)
         self.player.setVideoOutput(self.preview)
         self.player.durationChanged.connect(lambda ms: (self.position.setRange(0, ms),
@@ -920,7 +921,7 @@ class ClipsTab(Step):
         layout.addLayout(edit_row)
 
         self.player = QMediaPlayer(self)
-        self.audio = QAudioOutput(self)
+        self.audio = default_audio_output(self)
         self.player.setAudioOutput(self.audio)
         self.player.setVideoOutput(self.video)
         self.player.playbackStateChanged.connect(lambda _s: self._show_play_state())
@@ -1514,7 +1515,7 @@ class SelectTab(Step):
         layout.addWidget(splitter, 1)
 
         self.player = QMediaPlayer(self)
-        self.audio = QAudioOutput(self)
+        self.audio = default_audio_output(self)
         self.player.setAudioOutput(self.audio)
         self.player.setVideoOutput(self.video)
         self.loop_timer = QTimer(self)
