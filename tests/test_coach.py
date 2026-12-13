@@ -50,7 +50,7 @@ def test_a_rerender_updates_the_record_until_it_is_uploaded(tmp_path):
     reel, source = tmp_path / "a.mp4", tmp_path / "rec.mkv"
     cut = [(reel, 1, 2, "A", "")]
     path = youtube.record_render(tmp_path, source, "gta6", cut, how={"a.mp4": {"at": "1"}})
-    held = youtube.Manifest.load(path)              # tab 5 has it open
+    held = youtube.Manifest.load(path)              # Upload has it open
     youtube.record_render(tmp_path, source, "gta6", cut, how={"a.mp4": {"at": "2"}})
     held.save()
     assert youtube.Manifest.load(path).shorts[0].made == {"at": "2"}

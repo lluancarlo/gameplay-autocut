@@ -1,4 +1,4 @@
-﻿"""Tab 5's post template (tags, title prefix, description footer) is kept per game."""
+﻿"""Upload's post template (tags, title prefix, description footer) is kept per game."""
 
 import os
 
@@ -177,7 +177,7 @@ def test_a_draft_survives_the_list_being_reloaded_and_a_rerender(app, ini, tmp_p
     _prefs, tab = _tab()
     manifest = _open(tab, tmp_path)
     tab.description_edit.setPlainText("Draft")
-    # tab 4 rendered one more reel into the same manifest meanwhile
+    # Create rendered one more reel into the same manifest meanwhile
     (tmp_path / "r2.mp4").write_bytes(b"x")
     other = youtube.Manifest.load(manifest.path)
     other.shorts.append(youtube.Short(file="r2.mp4", title="New"))

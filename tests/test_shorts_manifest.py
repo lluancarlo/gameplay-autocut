@@ -1,4 +1,4 @@
-"""Tab 4 -> tab 5: the `<recording>_shorts.json` ShortsStep._write_titles leaves beside the reels.
+"""Create -> Upload: the `<recording>_shorts.json` ShortsStep._write_titles leaves beside the reels.
 
 _write_titles only reads `clips`, `rendered` and `analysis` off the step, so it runs here on a plain
 namespace: no window, no QApplication.
@@ -67,10 +67,10 @@ def test_a_rerender_keeps_tab5_edits_and_uploads_and_only_refreshes_the_cut(tmp_
 
     manifest = youtube.Manifest.load(path)
     first = next(s for s in manifest.shorts if s.file == "a.mp4")
-    first.title, first.publish_at, first.video_id = "Edited in tab 5", "2026-12-02T18:00", "abc123"
+    first.title, first.publish_at, first.video_id = "Edited in Upload", "2026-12-02T18:00", "abc123"
     manifest.save()
 
-    # the same reel trimmed in tab 2 and rendered again; a new clip rendered alongside it
+    # the same reel trimmed in AI Moments and rendered again; a new clip rendered alongside it
     trimmed = (740.0, 779.5, 750.0, "destruction", {"title": "Truck flipped"})
     step.clips = [trimmed, CLIPS[3]]
     step.rendered = {trimmed[:2]: out / "a.mp4", CLIPS[3][:2]: out / "d.mp4"}
@@ -80,7 +80,7 @@ def test_a_rerender_keeps_tab5_edits_and_uploads_and_only_refreshes_the_cut(tmp_
     shorts = {s.file: s for s in youtube.Manifest.load(path).shorts}
     assert list(shorts) == ["d.mp4", "b.mp4", "a.mp4"]          # b was not rendered now and stays
     a = shorts["a.mp4"]
-    assert (a.title, a.publish_at, a.video_id, a.start) == ("Edited in tab 5", "2026-12-02T18:00", "abc123", 740.0)
+    assert (a.title, a.publish_at, a.video_id, a.start) == ("Edited in Upload", "2026-12-02T18:00", "abc123", 740.0)
 
 
 def test_an_unreadable_manifest_is_replaced_rather_than_losing_the_render(tmp_path):

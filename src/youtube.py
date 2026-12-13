@@ -2,8 +2,8 @@
 
 Three parts, none of them touching Qt (the tab in upload_tab.py runs them on a worker thread):
 
-* The manifest. Tab 4 writes `<recording>_shorts.json` beside the reels: one entry per short with
-  its file, AI title and description. Tab 5 opens it, lets the user edit titles and dates, and
+* The manifest. Create writes `<recording>_shorts.json` beside the reels: one entry per short with
+  its file, AI title and description. Upload opens it, lets the user edit titles and dates, and
   writes back the YouTube id of each short it posts, so nothing goes up twice. Files may be
   renamed after the render; the tab re-links them (`Short.file` then holds the new name). An older
   `<recording>_titles.txt` opens too and is saved as a manifest from then on.
@@ -41,7 +41,7 @@ from . import config, library
 
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
           "https://www.googleapis.com/auth/youtube.readonly",
-          "https://www.googleapis.com/auth/yt-analytics.readonly"]      # tab 6, the channel's reports
+          "https://www.googleapis.com/auth/yt-analytics.readonly"]      # Report, the channel's numbers
 FOLDER = config.DATA_DIR / "account"
 CLIENT_FILE = FOLDER / "client_secret.json"
 TOKEN_FILE = FOLDER / "token.json"
@@ -135,8 +135,8 @@ class Short:
     video_id: str | None = None       # set once uploaded
     uploaded_at: str | None = None
     published_at: str | None = None   # the UTC time YouTube was told
-    rendered_as: str | None = None    # the name tab 4 gave it; stays when the file is renamed
-    made: dict | None = None          # how tab 4 rendered it (history.made)
+    rendered_as: str | None = None    # the name Create gave it; stays when the file is renamed
+    made: dict | None = None          # how Create rendered it (history.made)
 
     @property
     def key(self) -> str:
@@ -196,7 +196,7 @@ class Manifest:
                    shorts=[Short.from_json(s) for s in raw.get("shorts", [])])
 
     def save(self) -> list[Short]:
-        """Write the list, keeping what another writer (tab 4) put in the file since it was read.
+        """Write the list, keeping what another writer (Create) put in the file since it was read.
 
         A short both here and on disk: this copy wins, but an upload recorded only on disk is kept.
         Shorts only on disk are added at the end of this list (so row numbers held by a caller stay
@@ -217,9 +217,9 @@ class Manifest:
                     ours.published_at = theirs.published_at
                 if ours is not None and theirs.made and (
                         not ours.made or theirs.made.get("at", "") > ours.made.get("at", "")):
-                    ours.made = theirs.made              # tab 4 rendered it again since this list was read
+                    ours.made = theirs.made              # Create rendered it again since this list was read
             self.source, self.game = self.source or on_disk.source, self.game or on_disk.game
-        data = {"_note": "Written by Gameplay AutoCut: tab 4 adds the shorts it renders, tab 5 their "
+        data = {"_note": "Written by Gameplay AutoCut: Create adds the shorts it renders, Upload their "
                          "YouTube upload. Titles, descriptions and dates may be edited in either place.",
                 "source": self.source, "game": self.game,
                 "shorts": [{k: v for k, v in asdict(s).items() if v not in (None, "")} for s in self.shorts]}
@@ -260,7 +260,7 @@ def _write_atomic(path: Path, text: str) -> None:
 
 
 def read_titles(path: Path) -> list[Short]:
-    """The `_titles.txt` tab 4 wrote before manifests: a file name, then indented Title/Description lines."""
+    """The `_titles.txt` Create wrote before manifests: a file name, then indented Title/Description lines."""
     shorts: list[Short] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
@@ -287,10 +287,10 @@ def manifest_path(folder: Path, source: Path) -> Path:
 def record_render(folder: Path, source: Path, game: str,
                   made: list[tuple[Path, float, float, str, str]], retitled: set[str] = frozenset(),
                   how: dict[str, dict] | None = None) -> Path:
-    """Tab 4 rendered these (file, start, end, title, description): add them to the recording's manifest.
+    """Create rendered these (file, start, end, title, description): add them to the recording's manifest.
 
     A file already listed keeps its edited title, description, date and upload; only its cut is
-    refreshed -- except the title of a file named in `retitled` (its Title text was typed in tab 4: the
+    refreshed -- except the title of a file named in `retitled` (its Title text was typed in Create: the
     newer word). `how` says how the files just rendered were made, by file name;
     one already uploaded keeps the record of what went up. Shorts listed before and not rendered now stay, in recording order.
     """

@@ -513,3 +513,20 @@ def test_a_rendered_reel_plays_as_the_file_and_survives_coming_back(reels):
     tab.prepare(analysis, moved)                       # the cut changed in tab 2: the file is stale
     assert not tab.clip_list.item(0).text().startswith("✅") and not tab.file_button.isEnabled()
     assert not tab.player.file_mode
+
+
+def test_a_finished_render_is_still_there_when_create_is_opened_again(reels):
+    tab, analysis, clips, tmp = reels
+    made = [tmp / "a.mp4", tmp / "b.mp4"]
+    for path in made:
+        path.write_bytes(b"")
+    tab._rendering = [0, 1]
+    tab._rendered(made)
+    status, tip = tab.status.text(), tab.status.toolTip()
+    tab.prepare(analysis, list(clips))                 # back from Upload, nothing changed
+    assert tab.mode == "done" and tab.status.text() == status == "✅ 2 reels saved" and tab.status.toolTip() == tip
+    assert tab.bar.value() == tab.bar.maximum()
+    assert not tab.open_button.isHidden() and not tab.new_button.isHidden()
+    tab.prepare(analysis, clips[:1])                   # another selection: ready again
+    assert tab.mode == "ready" and tab.status.text() == "" and tab.bar.value() == 0
+    assert tab.open_button.isHidden() and tab.new_button.isHidden()

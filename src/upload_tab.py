@@ -1,8 +1,8 @@
-"""Tab 5: post the rendered shorts to YouTube, scheduled one a day (the work itself is in youtube.py).
+"""Channel > Upload: post the rendered shorts to YouTube, scheduled one a day (the work itself is in youtube.py).
 
-Open a recording's `_shorts.json` (tab 4 writes it beside the reels), check the titles,
+Open a recording's `_shorts.json` (Create writes it beside the reels), check the titles,
 descriptions and dates, press Upload. Every short that goes up is written back to the manifest
-straight away, so a cancel, a lost connection or the daily quota never posts one twice. The tab
+straight away, so a cancel, a lost connection or the daily quota never posts one twice. The page
 works on its own: it needs no analysed recording, only the folder of shorts.
 """
 
@@ -16,36 +16,28 @@ from pathlib import Path
 from PySide6.QtCore import QCoreApplication, QDate, Qt, QTime, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDateEdit, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QAbstractItemView, QDateEdit, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableWidget,
     QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
 )
 
-from . import history, library, video_io, youtube
+from . import history, library, theme, video_io, youtube
 from .gui import APP_NAME
 from .reel_player import ReelPlayer
-from .steps import JobRunner, Prefs, Step, _elastic, _flag, _primary, _title
+from .steps import JobRunner, Prefs, Step, _elastic, _flag, _primary
 
 FIRST, FILE, TITLE, WHEN, STATUS = range(5)
 DAY_FORMAT = "ddd dd MMM yyyy"
-BUTTON_STYLE = ("QPushButton {{ background: {bg}; color: white; border: 1px solid {border}; border-radius: 4px; "
-                "padding: 5px 20px; font-weight: bold; }} QPushButton:hover {{ background: {hover}; }} "
-                "QPushButton:disabled {{ background: palette(midlight); color: palette(mid); "
-                "border: 1px solid palette(mid); }}")
-SAVE_STYLE = BUTTON_STYLE.format(bg="#1b5e20", border="#0f3d14", hover="#236b28")        # dark green
-DISCARD_STYLE = BUTTON_STYLE.format(bg="#8e1b1b", border="#5c1010", hover="#a02222")     # dark red
-
-
 def _when_text(short: youtube.Short) -> str:
     when = short.when()
     return when.strftime("%a %d %b  %H:%M") if when else "—"
 
 
 class UploadTab(Step):
-    """Tab 5: a manifest's shorts, their titles and dates, and the upload."""
+    """The Upload page: a manifest's shorts, their titles and dates, and the upload."""
 
     uploaded = Signal(int, object)      # (row, YouTube's video resource), sent from the worker thread
-    settings_requested = Signal()       # the account lives in File > Settings
+    settings_requested = Signal()       # the account lives in Settings
     account_changed = Signal(str)       # the account line, for the Settings dialog
 
     def __init__(self, prefs: Prefs) -> None:
@@ -65,8 +57,8 @@ class UploadTab(Step):
         self._uploading: list[int] = []
         self._error_kind: type | None = None
         self._filling = False
-        self._offered: Path | None = None          # the render manifest tab 4 last handed over
-        self._seen_render = 0                      # tab 4's render count when this tab last looked
+        self._offered: Path | None = None          # the render manifest Create last handed over
+        self._seen_render = 0                      # Create's render count when this page last looked
         self._shown_row = -1                       # the row whose properties are in the editor
         self._released = False                     # the player was emptied for a render and not refilled yet
         self._fps: dict[Path, float] = {}
@@ -84,17 +76,17 @@ class UploadTab(Step):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.player = ReelPlayer(self)
-        self.player.install_shortcuts(self.player)      # not the tab: Space must type in the title box
+        self.player.install_shortcuts(self.player)      # not the page: Space must type in the title box
         self.player.clear("Open a _shorts.json to see its shorts")
         layout.addWidget(self.player, 1)
 
         right = QVBoxLayout()
-        right.addWidget(_title("Upload to YouTube"))
+        header = theme.page_header("Upload to YouTube")
+        right.addWidget(header)
 
-        account = QHBoxLayout()
         self.account_label = _elastic(QLabel())
-        account.addWidget(self.account_label, 1)
-        self.client_button = QPushButton("Client file…")      # these three are shown in File > Settings
+        self.account_label.setWordWrap(True)         # the whole sentence, also in a narrow window
+        self.client_button = QPushButton("Client file…")      # these three are shown in Settings
         self.client_button.setToolTip("The client_secret.json downloaded from Google Cloud (a Desktop app client)")
         self.client_button.clicked.connect(self._choose_client)
         self.connect_button = QPushButton("Connect")
@@ -103,10 +95,11 @@ class UploadTab(Step):
         self.signout_button = QPushButton("Sign out")
         self.signout_button.clicked.connect(self._sign_out)
         settings_button = QPushButton("Settings…")
-        settings_button.setToolTip("Account, tags, title prefix and footer: File → Settings")
+        settings_button.setIcon(theme.icon("fa6s.gear"))
+        settings_button.setToolTip("Account, tags, title prefix and footer: Settings")
         settings_button.clicked.connect(self.settings_requested.emit)
-        account.addWidget(settings_button)
-        right.addLayout(account)
+        header.row.addWidget(settings_button)
+        right.addWidget(self.account_label)
 
         open_row = QHBoxLayout()
         self.manifest_edit = QLineEdit()
@@ -114,6 +107,7 @@ class UploadTab(Step):
         self.manifest_edit.setPlaceholderText("A recording's _shorts.json, beside its reels")
         open_row.addWidget(self.manifest_edit, 1)
         self.open_button = QPushButton("Open…")
+        self.open_button.setIcon(theme.icon("fa6s.folder-open"))
         self.open_button.clicked.connect(self._browse_manifest)
         open_row.addWidget(self.open_button)
         right.addLayout(open_row)
@@ -131,19 +125,15 @@ class UploadTab(Step):
                              (WHEN, QHeaderView.ResizeMode.ResizeToContents),
                              (STATUS, QHeaderView.ResizeMode.ResizeToContents)):
             header.setSectionResizeMode(column, mode)
-        self.table.setColumnWidth(FILE, 140)
+        self.table.setColumnWidth(FILE, 110)      # leaves the title some room in a narrow window
         self.table.setToolTip("Tick the shorts to upload. Click one to watch it and edit it below.")
         self.table.currentCellChanged.connect(self._cell_changed)
         self.table.itemChanged.connect(self._item_changed)
         right.addWidget(self.table, 1)
 
         # -- the short picked in the table: its properties, kept or dropped together with Save / Discard
-        self.editor = QFrame()
-        self.editor.setObjectName("properties")
-        self.editor.setStyleSheet("QFrame#properties { background: palette(alternate-base); "
-                                  "border: 1px solid palette(mid); border-radius: 6px; }")
-        box = QVBoxLayout(self.editor)
-        box.setContentsMargins(12, 10, 12, 10)
+        self.editor = theme.Card()
+        box = self.editor.body
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
         title_row = QHBoxLayout()
@@ -154,8 +144,7 @@ class UploadTab(Step):
         self.title_count.setMinimumWidth(52)
         title_row.addWidget(self.title_count)
         form.addRow("Title", title_row)
-        self.posted_label = _elastic(QLabel())
-        self.posted_label.setStyleSheet("color: #6f6f6f;")
+        self.posted_label = theme.muted(_elastic(QLabel()))
         self.posted_label.setToolTip("The title as it is posted: the prefix, your title and as many hashtags "
                                      "from Tags as fit in 100 characters (config/youtube.json)")
         form.addRow("Posted as", self.posted_label)
@@ -163,9 +152,8 @@ class UploadTab(Step):
         self.description_edit.setFixedHeight(72)
         self.description_edit.textChanged.connect(self._props_edited)
         form.addRow("Description", self.description_edit)
-        self.footer_label = _elastic(QLabel())
-        self.footer_label.setToolTip("Added under every description (File → Settings)")
-        self.footer_label.setStyleSheet("color: #6f6f6f;")
+        self.footer_label = theme.muted(_elastic(QLabel()))
+        self.footer_label.setToolTip("Added under every description (Settings)")
         form.addRow("", self.footer_label)
         self._show_footer()
         when_row = QHBoxLayout()
@@ -183,33 +171,34 @@ class UploadTab(Step):
         self.hour_edit.timeChanged.connect(self._props_edited)
         when_row.addWidget(self.hour_edit)
         when_row.addStretch(1)
+        form.addRow("Day / hour", when_row)
+        box.addLayout(form)
+        # one row under the form: what is done to the file on the left, to the edits on the right
+        actions = QHBoxLayout()
         self.locate_button = QPushButton("Locate video…")
         self.locate_button.setToolTip("The file was renamed or moved after the render: point to it")
         self.locate_button.clicked.connect(self._locate)
-        when_row.addWidget(self.locate_button)
+        actions.addWidget(self.locate_button)
         self.studio_button = QPushButton("Open in Studio")
         self.studio_button.setToolTip(f"Set the game title ({self.defaults.game_title or 'in Gaming'}) there: "
                                       "YouTube's API cannot")
         self.studio_button.clicked.connect(self._open_studio)
-        when_row.addWidget(self.studio_button)
-        form.addRow("Day / hour", when_row)
-        box.addLayout(form)
-        actions = QHBoxLayout()
+        actions.addWidget(self.studio_button)
         actions.addStretch(1)
         self.save_button = QPushButton("Save")
-        self.save_button.setStyleSheet(SAVE_STYLE)
+        theme.set_role(self.save_button, "success")
         self.save_button.setToolTip("Keep the changes to this short's title, description, day and hour")
         self.save_button.clicked.connect(self._save_props)
         actions.addWidget(self.save_button)
         self.discard_button = QPushButton("Discard")
-        self.discard_button.setStyleSheet(DISCARD_STYLE)
+        theme.set_role(self.discard_button, "danger")
         self.discard_button.setToolTip("Put back what was last saved")
         self.discard_button.clicked.connect(self._discard_props)
         actions.addWidget(self.discard_button)
         box.addLayout(actions)
         right.addWidget(self.editor)
 
-        # the same for every short; shown in File > Settings
+        # the same for every short; shown in Settings
         self.tags_edit = QLineEdit(self._template("tags"))
         self.tags_edit.setToolTip("Comma-separated; 500 characters in all")
         self.tags_edit.textChanged.connect(self._tags_edited)
@@ -223,7 +212,7 @@ class UploadTab(Step):
         self.game_description_edit.setFixedHeight(80)
         self.game_description_edit.setPlaceholderText("Empty: each reel keeps the description the AI wrote for it")
         self.game_description_edit.setToolTip("The starting description of every reel of this game (a reel can still "
-                                              "be edited in tab 5). Used when the reel is generated.")
+                                              "be edited in Upload). Used when the reel is generated.")
         self.game_description_edit.textChanged.connect(
             lambda: self._template_edited("description", self.game_description_edit.toPlainText()))
         for edit in (self.tags_edit, self.prefix_edit, self.footer_edit, self.game_description_edit):
@@ -294,7 +283,7 @@ class UploadTab(Step):
         self._show_account("Sign-in cancelled")
 
     def apply_defaults(self, refresh: bool = True) -> None:
-        """The title prefix, capitals and description footer from File > Settings (over config/youtube.json)."""
+        """The title prefix, capitals and description footer from Settings (over config/youtube.json)."""
         clean = lambda text: re.sub(r"[<>]", "", str(text or "")).strip()
         self.defaults = dataclasses.replace(
             self._file_defaults, title_prefix=clean(self._template("prefix")),
@@ -319,7 +308,7 @@ class UploadTab(Step):
         self.apply_defaults()
 
     def set_game(self, game: str | None) -> None:
-        """The game chosen in tab 1 changed: show that game's tags, prefix and footer."""
+        """The game chosen in Analyze changed: show that game's tags, prefix and footer."""
         self.game = str(game or "")
         for edit, field in ((self.tags_edit, "tags"), (self.prefix_edit, "prefix"), (self.footer_edit, "footer")):
             edit.setEnabled(bool(self.game))
@@ -339,13 +328,13 @@ class UploadTab(Step):
 
     def _show_account(self, problem: str = "") -> None:
         if not youtube.has_client():
-            text = "⚠ Choose the client_secret.json from your Google Cloud project (File → Settings)"
+            text = "⚠ Choose the client_secret.json from your Google Cloud project (Settings)"
         elif self.channel:
             text = f"✅ Connected as {self.channel}"
         elif problem:
             text = f"⚠ {problem}"
         else:
-            text = "Not connected to YouTube (File → Settings)"
+            text = "Not connected to YouTube (Settings)"
         self.account_label.setText(text)
         self.account_label.setToolTip(problem or text)
         self.account_changed.emit(text)
@@ -398,16 +387,18 @@ class UploadTab(Step):
     # -- the manifest
 
     def release(self) -> None:
-        """Let go of the video being previewed (Windows keeps a playing file locked, and tab 4 is about to rewrite it)."""
+        """Let go of the video being previewed (Windows keeps a playing file locked, and Create is about to rewrite it)."""
         self._released = True
         self.player.clear("Rendering…")
 
     def enter(self, rendered: Path | None, focus: Path | None = None, render_count: int = 0) -> None:
-        """The window came to this tab: show the reels just rendered, or re-read the list for new ones.
+        """The window came to this page: show the reels just rendered, or re-read the list for new ones.
 
-        `focus` is the reel tab 4 was on; after a new render the list opens on it, playing the file that
+        `focus` is the reel Create was on; after a new render the list opens on it, playing the file that
         will be sent."""
         if self.runner.busy():
+            if self._released:                        # rendered during an upload: fill the player again
+                self._preview(self._short(self._shown_row))
             return
         fresh = render_count != self._seen_render
         self._seen_render = render_count
@@ -417,7 +408,7 @@ class UploadTab(Step):
                 self.open_manifest(rendered)
                 self._focus(focus)
                 return
-        self._save_now()                              # picks up shorts tab 4 added to the open file
+        self._save_now()                              # picks up shorts Create added to the open file
         if fresh:
             self._focus(focus)
         if self._released:                            # a cancelled or failed render left the player empty
@@ -691,7 +682,7 @@ class UploadTab(Step):
         d, title = self.defaults, self.title_edit.text()
         n = youtube.title_length(youtube.full_title(title, d.title_prefix, [], d.title_uppercase)) if title.strip() else 0
         self.title_count.setText(f"{n}/{youtube.TITLE_MAX}")
-        self.title_count.setStyleSheet("color: #da1e28;" if n > youtube.TITLE_MAX else "")
+        self.title_count.setStyleSheet(f"color: {theme.DANGER_HOVER};" if n > youtube.TITLE_MAX else "")
         self.posted_label.setText(youtube.full_title(title, d.title_prefix, self._tags(), d.title_uppercase)
                                   if title.strip() else "")
 
@@ -703,7 +694,7 @@ class UploadTab(Step):
             self._template("tags")
             self.prefs.set(f"youtube/{self.game}/tags", text)
         length = youtube.tags_length(self._tags())
-        self.tags_edit.setStyleSheet("color: #da1e28;" if length > youtube.TAGS_MAX else "")
+        self.tags_edit.setStyleSheet(f"color: {theme.DANGER_HOVER};" if length > youtube.TAGS_MAX else "")
         self.tags_edit.setToolTip(f"Comma-separated · {length}/{youtube.TAGS_MAX} characters")
         for row in range(self.table.rowCount()):
             self._show_short(row)
@@ -733,7 +724,9 @@ class UploadTab(Step):
         except OSError as error:
             self.status.setText(f"⚠ Could not save {self.manifest.path.name}: {error}")
             return False
-        if added and not self.runner.busy():      # tab 4 rendered more since this list was read
+        # More shorts than rows: Create rendered more since this list was read (perhaps merged in
+        # while an upload ran, when the table could not be refilled).
+        if (added or self.table.rowCount() < len(self.manifest.shorts)) and not self.runner.busy():
             self._assign_days()
             keep = {self.manifest.shorts[r].key: self.table.item(r, FIRST).checkState() == Qt.CheckState.Checked
                     for r in range(self.table.rowCount())}
@@ -901,7 +894,7 @@ class UploadTab(Step):
         self._refresh_go()
         self._row_changed(self.table.currentRow())
         if not on:
-            self._save_now()                        # shows anything tab 4 added meanwhile
+            self._save_now()                        # shows anything Create added meanwhile
 
     def _message(self, line: str) -> None:
         if line.strip():

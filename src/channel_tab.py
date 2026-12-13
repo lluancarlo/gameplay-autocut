@@ -1,4 +1,4 @@
-"""Tab 6: how the channel's videos are doing (the work itself is in channel.py).
+"""Channel > Report: how the channel's videos are doing (the work itself is in channel.py).
 
 Nothing is read until Refresh is pressed. It needs no recording, only the YouTube sign-in.
 """
@@ -11,12 +11,12 @@ from html import escape
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
-from . import ai_coach, channel, coach, history, library, video_io, youtube
-from .steps import JobRunner, Prefs, Step, _elastic, _primary, _title
+from . import ai_coach, channel, coach, history, library, theme, video_io, youtube
+from .steps import JobRunner, Prefs, Step, _elastic, _primary
 
 # (heading, what it shows, the text of a number, tooltip); the three to improve are marked ★
 COLUMNS = (
@@ -58,7 +58,7 @@ class _Cell(QTableWidgetItem):
 
 
 class ChannelTab(Step):
-    settings_requested = Signal()       # the account lives in File > Settings
+    settings_requested = Signal()       # the account lives in Settings
 
     def __init__(self, prefs: Prefs) -> None:
         super().__init__()
@@ -74,9 +74,9 @@ class ChannelTab(Step):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(_title("Channel"))
-
-        top = QHBoxLayout()
+        header = theme.page_header("Report")
+        layout.addWidget(header)
+        top = header.row                              # the controls sit beside the title
         self.days_combo = QComboBox()
         for days in (7, 28, 90):
             self.days_combo.addItem(f"Last {days} days", days)
@@ -86,41 +86,44 @@ class ChannelTab(Step):
         self.shorts_check = QCheckBox("Shorts only")
         self.shorts_check.toggled.connect(lambda _on: self._show())
         top.addWidget(self.shorts_check)
-        top.addStretch(1)
         settings_button = QPushButton("Settings…")
-        settings_button.setToolTip("The YouTube account: File → Settings")
+        settings_button.setIcon(theme.icon("fa6s.gear"))
+        settings_button.setToolTip("The YouTube account: Settings")
         settings_button.clicked.connect(self.settings_requested.emit)
         top.addWidget(settings_button)
         self.export_button = QPushButton("Export CSV…")
+        self.export_button.setIcon(theme.icon("fa6s.file-export"))
         self.export_button.clicked.connect(self._export)
         top.addWidget(self.export_button)
         self.refresh_button = _primary("Refresh")
         self.refresh_button.clicked.connect(self.refresh)
         top.addWidget(self.refresh_button)
-        layout.addLayout(top)
 
         tiles = QHBoxLayout()
         self.figures: list[QLabel] = []
         for heading, _value in TILES:
-            frame = QFrame()
-            frame.setObjectName("tile")
-            frame.setStyleSheet("QFrame#tile { background: palette(alternate-base); "
-                                "border: 1px solid palette(mid); border-radius: 6px; }")
-            box = QVBoxLayout(frame)
-            box.addWidget(QLabel(heading))
+            frame = theme.Card()
+            box = frame.body
+            box.setContentsMargins(10, 8, 10, 8)      # seven side by side must fit the narrowest window
+            box.setSpacing(2)
+            name = theme.muted(_elastic(QLabel(heading)))
+            name.setWordWrap(True)
+            name.setAlignment(Qt.AlignmentFlag.AlignTop)
+            box.addWidget(name, 1)
             figure = QLabel("—")
-            figure.setStyleSheet("font-size: 20px; font-weight: bold;")
+            font = figure.font()
+            font.setPixelSize(20)
+            font.setBold(True)
+            figure.setFont(font)
             box.addWidget(figure)
             self.figures.append(figure)
             tiles.addWidget(frame, 1)
         layout.addLayout(tiles)
 
         # -- the coach: what to work on, and the Shorts that show it best and worst
-        self.coach_panel = QFrame()
-        self.coach_panel.setObjectName("coach")
-        self.coach_panel.setStyleSheet("QFrame#coach { background: palette(alternate-base); "
-                                       "border: 1px solid #24a148; border-radius: 6px; }")
-        coach_box = QVBoxLayout(self.coach_panel)
+        self.coach_panel = theme.Card()
+        self.coach_panel.setStyleSheet(f"QFrame#card {{ border: 1px solid {theme.SUCCESS}; }}")    # green: the advice
+        coach_box = self.coach_panel.body
         coach_row = QHBoxLayout()
         coach_box.addLayout(coach_row)
         self.ai_label = QLabel()
@@ -141,7 +144,8 @@ class ChannelTab(Step):
         layout.addWidget(self.coach_panel)
 
         self.table = QTableWidget(0, len(COLUMNS))
-        self.table.setHorizontalHeaderLabels([c[0] for c in COLUMNS])
+        # two-line headings where it saves width: the titles need the room
+        self.table.setHorizontalHeaderLabels([c[0].replace(" /", "\n/").replace(" viewed", "\nviewed") for c in COLUMNS])
         for column, (*_, tip) in enumerate(COLUMNS):
             self.table.horizontalHeaderItem(column).setToolTip(tip)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

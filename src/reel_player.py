@@ -1,4 +1,4 @@
-"""Tab 4's player: a reel as it will come out, playing live -- or a reel already rendered.
+"""Create's player: a reel as it will come out, playing live -- or a reel already rendered.
 
 Preview: the recording plays through a QVideoSink and every frame is drawn into a 9:16 canvas the way
 the render will draw it (shorts.plan's geometry: the clip at `zoom` over its own blurred, darkened copy).
@@ -250,7 +250,7 @@ class Canvas(QWidget):
     def __init__(self, player: "ReelPlayer") -> None:
         super().__init__(player)
         self.player = player
-        self.setMinimumSize(270, 480)
+        self.setMinimumSize(225, 400)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def frame_rect(self) -> QRectF:
@@ -422,10 +422,11 @@ class ReelPlayer(QWidget):
         self.bar.seek.connect(self.seek)
         layout.addWidget(self.bar)
 
+        self.time_label = QLabel("00:00.0 / 00:00.0")        # on its own line: the picture's column is narrow
+        self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.time_label)
         controls = QHBoxLayout()
-        self.time_label = QLabel("00:00.0 / 00:00.0")
-        self.time_label.setMinimumWidth(110)
-        controls.addWidget(self.time_label)
+        controls.setSpacing(4)
         controls.addStretch(1)
         self.buttons = []
         for text, tip, action in (("⏮", "From the start (Home)", lambda: self.seek(0.0)),
@@ -436,6 +437,7 @@ class ReelPlayer(QWidget):
                                   ("+1 s", "One second forward (→)", lambda: self.skip(1.0))):
             button = QPushButton(text)
             button.setToolTip(tip)
+            button.setStyleSheet("QPushButton { padding: 4px 2px; }")
             button.setMinimumSize(44, 30)
             button.clicked.connect(action)
             controls.addWidget(button)
@@ -460,7 +462,7 @@ class ReelPlayer(QWidget):
         self._enable(False)
 
     def install_shortcuts(self, scope: QWidget) -> None:
-        """The keys, active anywhere in `scope` (the tab)."""
+        """The keys, active anywhere in `scope` (the page)."""
         for keys, action in (("Space", self.toggle), ("K", self.toggle), ("Left", lambda: self.skip(-1.0)),
                              ("Right", lambda: self.skip(1.0)), (",", lambda: self.step(-1)),
                              (".", lambda: self.step(1)), ("Home", lambda: self.seek(0.0))):

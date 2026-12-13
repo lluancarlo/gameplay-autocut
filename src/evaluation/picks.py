@@ -1,6 +1,6 @@
 """Your reels as labels: every clip you make into a reel in the app becomes a rating-3 moment.
 
-The clips you check in tab 3 and the cuts you trim in tab 2 are exactly what the detector and the AI
+The clips you check in Select and the cuts you trim in AI Moments are exactly what the detector and the AI
 review should find. Each render writes them into the evaluation set (eval/labels/<id>.json), so a
 change to the detector or the AI prompt can be measured against what you actually chose:
 

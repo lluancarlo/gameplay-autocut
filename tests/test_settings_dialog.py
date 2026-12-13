@@ -11,13 +11,14 @@ def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
-def test_file_menu_and_settings_take_over_the_tabs_widgets(app):
+def test_gear_menu_and_settings_take_over_the_pages_widgets(app):
     from src.gui import MainWindow
 
     window = MainWindow()
     try:
-        file_menu = window.menuBar().actions()[0].menu()
-        assert [a.text().replace("&", "") for a in file_menu.actions() if a.text()] == ["Settings…", "Clear cache…", "Exit"]
+        actions = [a for a in window.tabs.gear_menu.actions() if a.text()]
+        assert [a.text().replace("&", "") for a in actions] == ["Settings…", "Clear cache…", "About", "Exit"]
+        assert {a.shortcut().toString() for a in window.actions()} == {"Ctrl+,", "Ctrl+Q"}
         dialog = window.settings_dialog
         for widget in (window.analyze_tab.language_combo, window.analyze_tab.min_ai,
                        window.upload_tab.client_button, window.upload_tab.connect_button,

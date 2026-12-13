@@ -1,17 +1,17 @@
-"""File > Settings: what is set once and rarely touched, kept out of the tabs.
+"""Settings (behind the gear): what is set once and rarely touched, kept out of the pages.
 
-The widgets are not copied: each tab creates its own (a tab reads its values straight from them) and
-this dialog takes them over, so a change here is the change in the tab. Changes apply as they are
+The widgets are not copied: each page creates its own (a page reads its values straight from them) and
+this dialog takes them over, so a change here is the change in the page. Changes apply as they are
 made; there is nothing to confirm. The dialog is built once and shown again, so the widgets stay put.
 """
 
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
 )
 
-from . import games
+from . import games, theme
 from .steps import AnalyzeTab, Prefs, ShortsStep
 from .upload_tab import UploadTab
 
@@ -24,23 +24,29 @@ class SettingsDialog(QDialog):
         self.upload = upload
         layout = QVBoxLayout(self)
 
-        box = QGroupBox("Analysis")
-        form = QFormLayout(box)
+        layout.setSpacing(10)
+
+        box = theme.Card("Analysis")
+        form = QFormLayout()
+        box.body.addLayout(form)
         form.addRow("Language", analyze.language_combo)
         form.addRow("Min AI score", analyze.min_ai)
         layout.addWidget(box)
 
-        box = QGroupBox("YouTube account")
-        row = QHBoxLayout(box)
+        box = theme.Card("YouTube account")
+        row = QHBoxLayout()
+        box.body.addLayout(row)
         self.account_label = QLabel()
+        self.account_label.setWordWrap(True)
         upload.account_changed.connect(self.account_label.setText)
         row.addWidget(self.account_label, 1)
         for button in (upload.client_button, upload.connect_button, upload.signout_button):
             row.addWidget(button)
         layout.addWidget(box)
 
-        self.posts_box = box = QGroupBox("YouTube posts")
-        form = QFormLayout(box)
+        self.posts_box = box = theme.Card("YouTube posts")
+        form = QFormLayout()
+        box.body.addLayout(form)
         form.addRow("Tags", upload.tags_edit)
         self.prefix = upload.prefix_edit
         form.addRow("Title prefix", self.prefix)
@@ -55,7 +61,7 @@ class SettingsDialog(QDialog):
         note = QLabel("Titles are posted as: prefix, your title, then as many hashtags from the tags as fit in 100 characters. "
                       "Description: the same text starts every reel of this game (empty: the AI's own); the footer follows it.")
         note.setWordWrap(True)
-        note.setStyleSheet("color: #6f6f6f;")
+        theme.muted(note)
         form.addRow("", note)
         layout.addWidget(box)
 
@@ -71,4 +77,4 @@ class SettingsDialog(QDialog):
         super().showEvent(event)
         self.upload.refresh_account()
         game = games.get(self.upload.game).name if self.upload.game else ""
-        self.posts_box.setTitle(f"YouTube posts · {game}" if game else "YouTube posts (pick a game in tab 1)")
+        self.posts_box.title_label.setText(f"YouTube posts · {game}" if game else "YouTube posts (pick a game in Analyze)")

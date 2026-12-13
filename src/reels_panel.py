@@ -1,4 +1,4 @@
-"""The right-hand panel of tab 4 (Make reels): framing, the reel's elements, and the properties of one element.
+"""The right-hand panel of Create: framing, the reel's elements, and the properties of one element.
 
 Framing: prefs framing/*, applied live, the same for every reel. Elements (Teaser, Caption, Title) and all
 their properties belong to the selected reel and go to the recording's sidecar file; a reel has none until
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QMenu, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from . import games, pipeline, reel_elements
+from . import games, pipeline, reel_elements, theme
 from .gui import ZoomBar
 from .reel_elements import ReelEdits
 
@@ -311,6 +311,9 @@ class StyleForm(QGroupBox):
         self.border_color = ColorButton(style.border_color)
         form.addRow("Border colour", self.border_color)
         self.font_box = QFontComboBox()
+        # The longest font name must not widen the panel.
+        self.font_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.font_box.setMinimumContentsLength(8)
         form.addRow("Font", self.font_box)
         self.set_style(style)
         for widget in (self.x_box, self.y_box, self.size_box, self.border):
@@ -373,11 +376,13 @@ class ReelsPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        framing = QGroupBox("Framing")
-        QVBoxLayout(framing).addWidget(self._build_framing())
+        framing = theme.Card("Framing")
+        framing.body.addWidget(self._build_framing())
+        framing.body.addWidget(self.fine_framing)
         layout.addWidget(framing)
-        elements = QGroupBox("Elements")                   # the list on the left, its properties on the right
-        side = QHBoxLayout(elements)
+        elements = theme.Card("Elements")                  # the list on the left, its properties on the right
+        side = QHBoxLayout()
+        elements.body.addLayout(side)
         side.addWidget(self._build_elements(), 2)
         side.addWidget(self._build_properties(), 3)
         layout.addWidget(elements)
@@ -403,24 +408,29 @@ class ReelsPanel(QWidget):
         self.zoom = ZoomBar(low=0.05, high=2.0, value=prefs.get("framing/zoom"), step=0.05)
         self.zoom.setToolTip("1.0 fills the portrait frame and crops the sides; 0.5 leaves a blurred bar above and below.")
         form.addRow("Zoom", self.zoom)
+        self.fine_framing = theme.Section("Position and background")      # set once, rarely touched
+        fine_box = QWidget()
+        fine = QFormLayout(fine_box)
+        fine.setContentsMargins(0, 0, 0, 0)
+        self.fine_framing.body.addWidget(fine_box)
         self.offset = QSpinBox()
         self.offset.setRange(-1920, 1920)
         self.offset.setSingleStep(10)
         self.offset.setSuffix(" px")
         self.offset.setValue(prefs.get("framing/offset_y"))
         self.offset.setToolTip("Move the clip up (negative) or down (positive).")
-        form.addRow("Vertical position", self.offset)
+        fine.addRow("Vertical position", self.offset)
         self.opacity = QDoubleSpinBox()
         self.opacity.setRange(0.0, 1.0)
         self.opacity.setSingleStep(0.05)
         self.opacity.setValue(prefs.get("framing/opacity"))
         self.opacity.setToolTip("Brightness of the blurred fill above and below, 0 (black) to 1.")
-        form.addRow("Background", self.opacity)
+        fine.addRow("Background", self.opacity)
         self.blur = QDoubleSpinBox()
         self.blur.setRange(0.0, 64.0)
         self.blur.setDecimals(1)
         self.blur.setValue(prefs.get("framing/blur"))
-        form.addRow("Blur", self.blur)
+        fine.addRow("Blur", self.blur)
         self.mode.currentIndexChanged.connect(self._framing_edited)
         for widget in (self.zoom, self.offset, self.opacity, self.blur):
             widget.valueChanged.connect(self._framing_edited)
@@ -429,6 +439,7 @@ class ReelsPanel(QWidget):
         self.cam_box = QWidget()
         self.cam_layout = QVBoxLayout(self.cam_box)
         self.cam_layout.setContentsMargins(0, 0, 0, 0)
+        self.cam_layout.addWidget(QLabel("Webcam"))      # inside the box, over its full width, hidden with it
         cam_row = QHBoxLayout()
         self.cam_spins: dict[str, QSpinBox] = {}
         for name in ("X", "Y", "W", "H"):
@@ -443,7 +454,7 @@ class ReelsPanel(QWidget):
         self.reset_cam = QPushButton("Reset to game default")
         self.reset_cam.clicked.connect(self._reset_cam)
         self.cam_layout.addWidget(self.reset_cam)
-        form.addRow("Webcam", self.cam_box)
+        form.addRow(self.cam_box)
         self.cam_box.hide()
         self._enable_framing()
         return box
@@ -505,7 +516,7 @@ class ReelsPanel(QWidget):
             return
         self.selector = RectSelector(frame, self._cam_rect())
         self.selector.changed.connect(self._cam_dragged)
-        self.cam_layout.insertWidget(0, self.selector)
+        self.cam_layout.insertWidget(1, self.selector)
         for (name, spin), high in zip(self.cam_spins.items(), (self.source_size[0], self.source_size[1]) * 2):
             spin.blockSignals(True)
             spin.setRange(MIN_CAM_PX if name in "WH" else 0, high)
@@ -519,7 +530,7 @@ class ReelsPanel(QWidget):
         layout = QVBoxLayout(box)
         layout.setContentsMargins(0, 0, 0, 0)
         self.element_list = QListWidget()
-        self.element_list.setMinimumHeight(90)
+        self.element_list.setFixedHeight(90)           # three kinds at most; the buttons stay close under it
         self.element_list.currentRowChanged.connect(self._element_selected)
         layout.addWidget(self.element_list)
         row = QHBoxLayout()
@@ -625,7 +636,9 @@ class ReelsPanel(QWidget):
 
     def _build_properties(self) -> QWidget:
         self.stack = QStackedWidget()
-        self.empty_label = QLabel()
+        self.empty_label = theme.muted(QLabel())
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.empty_label.setWordWrap(True)
         self.stack.addWidget(self.empty_label)                                # 0: nothing selected
         self.teaser_group = QGroupBox("Teaser")                                # 1: teaser
         form = QFormLayout(self.teaser_group)

@@ -1,6 +1,6 @@
 """How each uploaded reel was made, by YouTube video id, to compare with its numbers later.
 
-Tab 4 notes it in the recording's `_shorts.json`; when tab 5 uploads, it is copied here, in one file
+Create notes it in the recording's `_shorts.json`; when Upload posts it, it is copied here, in one file
 in cache/channel/, because manifests sit in whatever folder the reels went to.
 """
 

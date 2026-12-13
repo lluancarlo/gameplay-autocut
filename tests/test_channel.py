@@ -1,4 +1,4 @@
-"""Tab 6: the channel's reports, with YouTube faked."""
+"""Channel > Report: the channel's reports, with YouTube faked."""
 
 import csv
 import os

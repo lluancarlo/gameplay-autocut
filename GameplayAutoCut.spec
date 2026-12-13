@@ -30,6 +30,8 @@ CONF["distpath"] = SPECPATH
 datas = [("config", "config"), ("gameplay-autocut-logo.png", ".")]
 datas += collect_data_files("imageio_ffmpeg")
 datas += collect_data_files("faster_whisper")
+# The window's icons: QtAwesome's fonts and their character maps are data files.
+datas += collect_data_files("qtawesome")
 # onnxruntime-directml: onnxruntime.dll and DirectML.dll for the vision model (M2).
 binaries = (collect_dynamic_libs("ctranslate2") + collect_dynamic_libs("sherpa_onnx")
             + collect_dynamic_libs("onnxruntime") + collect_dynamic_libs("shapely"))
@@ -38,7 +40,7 @@ binaries = (collect_dynamic_libs("ctranslate2") + collect_dynamic_libs("sherpa_o
 datas += collect_data_files("rapidocr")
 ocr_modules = collect_submodules(
     "rapidocr", filter=lambda name: not any(x in name for x in ("pytorch", "paddle", "openvino", "tensorrt", "mnn")))
-# YouTube upload (tab 5): src/youtube.py imports google-auth, google-auth-oauthlib and requests
+# YouTube upload (Channel > Upload): src/youtube.py imports google-auth, google-auth-oauthlib and requests
 # inside its functions, so they are named here. The asyncio, gRPC, oauth2client, python-rsa and
 # command-line parts need packages that are not installed and stay out. certifi's cacert.pem is
 # what requests checks Google's certificates against: a data file, like ffmpeg.exe.

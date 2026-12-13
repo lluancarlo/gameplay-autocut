@@ -2,8 +2,8 @@
 
     video.json   the recording's path, name, game, when it was last used
     analysis/    what listening and looking found, and the thumbnails
-    clips.json   cuts changed in tab 2 and clips selected in tab 3
-    reels.json   teaser, captions and title of each reel (tab 4)
+    clips.json   cuts changed in AI Moments and clips selected in Select
+    reels.json   teaser, captions and title of each reel (Create)
     captions/    the overlays burned into the reels
     reels/       the finished videos, their _shorts.json and _titles.txt
 
@@ -95,7 +95,7 @@ def reel_folders() -> list[Path]:
     return [f / "reels" for f in videos_dir().iterdir() if (f / "reels").is_dir()] if videos_dir().is_dir() else []
 
 
-# -- cuts and selections (tabs 2 and 3), keyed by the moment's peak second --------------------------
+# -- cuts and selections (AI Moments and Select), keyed by the moment's peak second --------------------------
 
 
 def load_clips(recording: Path) -> dict[str, dict]:

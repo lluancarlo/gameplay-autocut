@@ -17,6 +17,8 @@ opencv-python>=4.10
 
 # The window (GameplayAutoCut.py / src/gui.py). Not needed for make-short.py.
 PySide6>=6.6
+# The window's icons.
+QtAwesome>=1.3
 
 # Moments: speech (Whisper) and sound events (CED-mini).
 faster-whisper>=1.1

@@ -457,7 +457,7 @@ and the timeline show; do not invent events. Answer in this order:
   like: {examples} -- write your own for what these frames show; never reuse an example.
 - description: one sentence in {lang_name}."""
 
-# The language the titles and descriptions are written in (picked in tab 1). Portuguese is the original one:
+# The language the titles and descriptions are written in (picked in Settings). Portuguese is the original one:
 # its answers are cached without a language tag, so reviews made before this choice existed are kept.
 LANGUAGES = {
     "pt": {"name": "Brazilian Portuguese", "creator": "a Brazilian creator",

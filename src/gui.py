@@ -2,7 +2,8 @@
 
 This module holds what the whole app shares -- where files go, the settings
 file, the background Worker, the zoom bar -- and the main window, which walks
-through the four steps in steps.py. Work runs on a QThread; touching widgets
+through the four steps in steps.py and the channel's
+pages; the navigation is nav.py and the look theme.py. Work runs on a QThread; touching widgets
 from it would crash Qt, so everything it has to say comes back as signals
 (`message`, `progress`, `finished`) that Qt delivers on the UI thread.
 """
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QEvent, QObject, QProcess, QSettings, QStandardPaths, QTimer, Qt, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -26,13 +27,13 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QSlider,
-    QTabWidget,
     QStatusBar,
     QVBoxLayout,
     QWidget,
 )
 
-from . import applog, config, library, migrate, sysmon, video_io
+from . import applog, config, library, migrate, sysmon, theme, video_io
+from .nav import Navigation
 
 APP_NAME = "Gameplay AutoCut"
 TAGLINE = "A totally offline solution to transform gameplay into viral clips"
@@ -267,13 +268,13 @@ class ZoomBar(QWidget):
 
 
 class MainWindow(QMainWindow):
-    """Six tabs: Analyze -> Clips -> Select -> Make reels (see steps.py) -> Upload (upload_tab.py),
-    and Channel (channel_tab.py), which is always open.
+    """Six pages in two sections. Channel: Report (channel_tab.py), which is always open, and Upload
+    (upload_tab.py). Creation: Analyze -> AI Moments -> Select -> Create (see steps.py).
 
-    Tabs 2 and 3 unlock once a recording is analysed, tab 4 once a clip is
+    AI Moments and Select unlock once a recording is analysed, Create once a clip is
     selected; all three share one Session. While an analysis runs the others
     are locked (their clips are about to be replaced), and while reels render
-    only tab 4 stays open. Leaving tab 2 with an unsaved cut asks first.
+    only Create and Report stay open. Leaving AI Moments with an unsaved cut asks first.
     """
 
     ANALYZE, CLIPS, SELECT, SHORTS, UPLOAD, CHANNEL = range(6)
@@ -300,30 +301,27 @@ class MainWindow(QMainWindow):
         self.analyze_tab.game_combo.currentIndexChanged.connect(lambda _i: self.upload_tab.set_game(self.prefs.get("app/game")))
         self.steps = (self.analyze_tab, self.clips_tab, self.select_tab, self.shorts_tab, self.upload_tab,
                       self.channel_tab)
-        self.tabs = QTabWidget()
-        for step, name, tip in ((self.analyze_tab, "1  Analyze", "Choose a recording and find its clips"),
-                                (self.clips_tab, "2  Clips", "Watch the clips and fix their cuts"),
-                                (self.select_tab, "3  Select", "Choose which clips become reels"),
-                                (self.shorts_tab, "4  Make reels", "Framing, subtitles and render"),
-                                (self.upload_tab, "5  Upload", "Post the reels to YouTube, scheduled one a day"),
-                                (self.channel_tab, "6  Channel", "How your videos are doing on YouTube")):
-            self.tabs.setTabToolTip(self.tabs.addTab(step, name), tip)
-        self._current = self.ANALYZE
+        pages = [(self.analyze_tab, "1  Analyze", "fa6s.magnifying-glass", "Choose a recording and find its clips"),
+                 (self.clips_tab, "2  AI Moments", "fa6s.wand-magic-sparkles", "Watch the clips and fix their cuts"),
+                 (self.select_tab, "3  Select", "fa6s.square-check", "Choose which clips become reels"),
+                 (self.shorts_tab, "4  Create", "fa6s.film", "Framing, subtitles and render"),
+                 (self.upload_tab, "Upload", "fa6s.cloud-arrow-up", "Post the reels to YouTube, scheduled one a day"),
+                 (self.channel_tab, "Report", "fa6s.chart-column", "How your videos are doing on YouTube")]
+        sections = [("Channel", (self.CHANNEL, self.UPLOAD)),
+                    ("Creation", (self.ANALYZE, self.CLIPS, self.SELECT, self.SHORTS))]
+        self.tabs = Navigation(pages, sections, start=self.CHANNEL, logo=ICON_PATH)
+        self.tabs.guard = self._may_leave
+        self._current = self.CHANNEL
         self._analyzing = False
         self.tabs.currentChanged.connect(self._tab_changed)
-        self.tabs.tabBar().installEventFilter(self)
-
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(12, 10, 12, 6)
-        layout.addWidget(self.tabs, stretch=1)
-        self.setCentralWidget(central)
+        self.setCentralWidget(self.tabs)
 
         self.analyze_tab.finished.connect(self._loaded)
         self.analyze_tab.running.connect(self._analysis_running)
         self.session.picks_changed.connect(self._update_tabs)
         self.select_tab.open_clip.connect(self._open_clip)
         self.shorts_tab.restart.connect(self._restart)
+        self.shorts_tab.generated.connect(lambda: self._go(self.UPLOAD))   # all reels made: on to posting them
         self.analyze_tab.remove_requested.connect(self.remove_recording)
         self.shorts_tab.mode_changed.connect(self._shorts_mode)
 
@@ -332,36 +330,47 @@ class MainWindow(QMainWindow):
         self.settings_dialog = SettingsDialog(self, self.prefs, self.analyze_tab, self.shorts_tab, self.upload_tab)
         self.upload_tab.settings_requested.connect(self.open_settings)
         self.channel_tab.settings_requested.connect(self.open_settings)
-        menu = self.menuBar().addMenu("&File")
-        menu.addAction("&Settings…", self.open_settings, "Ctrl+,")
-        menu.addSeparator()
-        menu.addAction("Clear &cache…", self.clear_cache)
-        menu.addSeparator()
-        menu.addAction("E&xit", self.close, "Ctrl+Q")
-
-        help_menu = self.menuBar().addMenu("&Help")
-        help_menu.addAction("&About", self.about)
-
+        self._build_menu()
         self._build_status_bar()
         self._update_tabs()
         self.resize(1280, 820)
         self.setMinimumSize(1000, 680)
 
+    def _build_menu(self) -> None:
+        """Behind the gear at the bottom of the left bar. The actions also belong to the window, so that
+        their shortcuts work with the menu closed."""
+        for text, slot, keys, apart in (("&Settings…", self.open_settings, "Ctrl+,", False),
+                                        ("Clear &cache…", self.clear_cache, "", True),
+                                        ("&About", self.about, "", True),
+                                        ("E&xit", self.close, "Ctrl+Q", False)):
+            if apart:
+                self.tabs.gear_menu.addSeparator()
+            action = QAction(text, self)
+            action.triggered.connect(lambda _on=False, run=slot: run())
+            if keys:
+                action.setShortcut(QKeySequence(keys))
+                self.addAction(action)
+            self.tabs.gear_menu.addAction(action)
+
     def _update_tabs(self) -> None:
         loaded = self.session.analysis is not None and not self._analyzing
         rendering = self.shorts_tab.mode == "rendering"
-        self.tabs.setTabEnabled(self.ANALYZE, not rendering)
-        self.tabs.setTabEnabled(self.CLIPS, loaded and not rendering)
-        self.tabs.setTabEnabled(self.SELECT, loaded and not rendering)
-        self.tabs.setTabEnabled(self.SHORTS, loaded and (bool(self.session.picked) or rendering))
+        busy = "Locked while the reels are rendered" if rendering else ""
+        unloaded = busy or ("Locked while the analysis runs" if self._analyzing else "Analyze a recording first")
+        self.tabs.setTabEnabled(self.ANALYZE, not rendering, busy)
+        self.tabs.setTabEnabled(self.CLIPS, loaded and not rendering, unloaded)
+        self.tabs.setTabEnabled(self.SELECT, loaded and not rendering, unloaded)
+        self.tabs.setTabEnabled(self.SHORTS, loaded and (bool(self.session.picked) or rendering),
+                                unloaded if not loaded else "Select at least one clip first (3 Select)")
         # Opens once there are reels, of this session or an earlier one; not while they are being written.
         self.tabs.setTabEnabled(self.UPLOAD, (bool(self.shorts_tab.rendered) or bool(library.reel_folders()))
-                                and not rendering)
+                                and not rendering, busy or "No reels yet: create one first (Creation)")
 
     def about(self) -> None:
         QMessageBox.about(self, f"About {APP_NAME}",
                           f"<b>{APP_NAME}</b><br>{TAGLINE}.<br><br>Runs on your PC. Nothing goes online "
-                          "except when you press Connect, Upload (tab 5) or Refresh (tab 6).<br>MIT license.")
+                          "except when you press Connect, Upload (Channel > Upload) or Refresh (Channel > Report)."
+                          "<br>MIT license.")
 
     # -- deleting what the app has made ----------------------------------
 
@@ -432,25 +441,16 @@ class MainWindow(QMainWindow):
     def _go(self, index: int) -> None:
         self.tabs.setCurrentIndex(index)
 
-    def eventFilter(self, watched, event) -> bool:
-        """A click on another tab while a cut is being edited in tab 2: ask before the tab changes."""
-        if (watched is self.tabs.tabBar() and event.type() == QEvent.Type.MouseButtonPress
-                and self._current == self.CLIPS):
-            index = self.tabs.tabBar().tabAt(event.position().toPoint())
-            if index not in (-1, self.CLIPS) and self.tabs.isTabEnabled(index):
-                self.clips_tab.leave()
-                if not self.clips_tab.finish_edit():
-                    return True
-        return super().eventFilter(watched, event)
+    def _may_leave(self, _index: int) -> bool:
+        """Another page was asked for while a cut is being edited in AI Moments: ask before the page changes."""
+        if self._current != self.CLIPS or self.clips_tab.editing is None:
+            return True
+        self.clips_tab.leave()
+        return self.clips_tab.finish_edit()
 
     def _tab_changed(self, index: int) -> None:
         previous = self._current
         if index == previous:
-            return
-        if previous == self.CLIPS and self.clips_tab.editing is not None and not self.clips_tab.finish_edit():
-            self.tabs.blockSignals(True)
-            self.tabs.setCurrentIndex(previous)
-            self.tabs.blockSignals(False)
             return
         self.steps[previous].leave()
         self._current = index
@@ -620,7 +620,7 @@ def run() -> int:
     QApplication.setApplicationName(APP_NAME)
     QApplication.setOrganizationName(APP_NAME)
     app = QApplication.instance() or QApplication([])
-    app.setStyle("Fusion")
+    theme.apply(app)
     # Before the window opens anything: what was asked to be deleted, then an older build's data.
     left = library.apply_removals()
     if left:

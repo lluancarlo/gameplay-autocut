@@ -417,9 +417,9 @@ def test_a_sign_in_lost_mid_upload_is_not_connected(fake):
 def test_save_keeps_shorts_another_writer_added_and_uploads_recorded_on_disk(tmp_path):
     path = tmp_path / "rec_shorts.json"
     Manifest(path, shorts=[Short(file="a.mp4", title="A", start=1), Short(file="b.mp4", title="B", start=2)]).save()
-    mine = Manifest.load(path)                              # tab 5 holds this copy...
+    mine = Manifest.load(path)                              # Upload holds this copy...
     youtube.record_render(tmp_path, tmp_path / "rec.mkv", "gta6",
-                          [(tmp_path / "c.mp4", 9, 10, "C", "")])   # ...while tab 4 adds c
+                          [(tmp_path / "c.mp4", 9, 10, "C", "")])   # ...while Create adds c
     theirs = Manifest.load(path)
     theirs.shorts[0].video_id = "vidA"                      # and an upload lands on disk
     theirs.save()

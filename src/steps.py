@@ -1,6 +1,6 @@
-"""The four tabs of the window: analyze -> clips -> select -> make reels.
+"""The four Creation pages of the window: Analyze -> AI Moments -> Select -> Create.
 
-Tab 1 finds the clips; tabs 2-4 share one Session (the clips, their cuts, which
+Analyze finds the clips; the other three share one Session (the clips, their cuts, which
 ones become reels) and unlock once a recording is analysed (see gui.MainWindow). Long work -- the analysis, the renders, the preview frame --
 runs on a Worker thread through JobRunner, so the window never freezes.
 """
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import games, library, pipeline, reel_elements, shorts, video_io, youtube
+from . import games, library, pipeline, reel_elements, shorts, theme, video_io, youtube
 from .gui import APP_NAME, Worker, default_source, same, settings_file
 from .moments import Analysis, clock, find_moments
 from .moments.audio import track_count
@@ -42,10 +42,7 @@ def precise(seconds: float) -> str:
 
 def _title(text: str) -> QLabel:
     label = QLabel(text)
-    font = label.font()
-    font.setPointSize(font.pointSize() + 6)
-    font.setBold(True)
-    label.setFont(font)
+    label.setObjectName("pageTitle")
     return label
 
 
@@ -53,13 +50,7 @@ def _primary(text: str) -> QPushButton:
     button = QPushButton(text)
     button.setMinimumHeight(38)
     button.setMinimumWidth(180)
-    font = button.font()
-    font.setBold(True)
-    button.setFont(font)
-    button.setStyleSheet(
-        "QPushButton { background: #24a148; color: white; border-radius: 4px; padding: 4px 16px; }"
-        "QPushButton:disabled { background: #8d8d8d; color: #e0e0e0; }"
-        "QPushButton:hover:!disabled { background: #198038; }")
+    theme.set_role(button, "primary")
     return button
 
 
@@ -73,19 +64,19 @@ def _plain(text: str) -> str:
 
 
 def _typed_title(clip, edits: dict) -> str:
-    """The Title text the user typed for this cut in tab 4, or ""."""
+    """The Title text the user typed for this cut in Create, or ""."""
     typed = edits.get(reel_elements.key(clip[0], clip[1]))
     return (typed.title or "") if typed else ""
 
 
 def start_description(prefs, game: str, ai: dict | None) -> str:
-    """A reel's starting description: the game's own (File > Settings) when it has one, else the AI's."""
+    """A reel's starting description: the game's own (Settings) when it has one, else the AI's."""
     own = prefs.post_field(game, "description").strip() if prefs is not None else ""
     return own or (ai or {}).get("description", "")
 
 
 def upload_title(clip, edits: dict) -> str:
-    """The title a reel is uploaded with: what was typed in tab 4, else the AI's, else its label."""
+    """The title a reel is uploaded with: what was typed in Create, else the AI's, else its label."""
     return _typed_title(clip, edits) or (clip[4] or {}).get("title") or clip[3]
 
 
@@ -276,12 +267,12 @@ class Step(QWidget):
         pass
 
 
-# --------------------------------------------------------------------------- the clips, shared by tabs 2-4
+# --------------------------------------------------------------------------- the clips, shared by AI Moments, Select and Create
 
 
 class Session(QObject):
-    """One analysed recording: its moments, their cuts (edited in tab 2) and which ones become reels
-    (checked in tab 3). Tabs 2, 3 and 4 all read and change this one object."""
+    """One analysed recording: its moments, their cuts (edited in AI Moments) and which ones become reels
+    (checked in Select). AI Moments, Select and Create all read and change this one object."""
 
     loaded = Signal()           # a new analysis
     cut_changed = Signal(int)   # a moment's [start, end) changed
@@ -344,7 +335,7 @@ class Session(QObject):
         return sum(b - a for a, b in subtract(start, end, menus)) if menus else end - start
 
     def clips(self) -> list[tuple[float, float, float, str, dict]]:
-        """The selected moments in recording order, as tab 4 renders them."""
+        """The selected moments in recording order, as Create renders them."""
         moments = self.analysis.moments if self.analysis is not None else []
         return [(*self.ranges[i], moments[i].peak, moments[i].label, moments[i].ai or {})
                 for i in sorted(self.picked, key=lambda i: self.ranges[i][0])]
@@ -389,7 +380,7 @@ def _loop_position(position: float, start: float, end: float, menus) -> float | 
 
 
 class AnalyzeTab(Step):
-    """Tab 1: choose the recording and the game, find the clips. Ends by handing over the Analysis."""
+    """Analyze: choose the recording and the game, find the clips. Ends by handing over the Analysis."""
 
     finished = Signal(object)  # Analysis
     running = Signal(bool)     # an analysis started / ended
@@ -406,17 +397,19 @@ class AnalyzeTab(Step):
 
         outer = QVBoxLayout(self)
         outer.addStretch(1)
-        box = QFrame()
-        box.setFrameShape(QFrame.Shape.StyledPanel)
+        box = theme.Card()
         box.setMaximumWidth(960)
-        inner = QVBoxLayout(box)
-        inner.setContentsMargins(28, 24, 28, 24)
-        inner.setSpacing(10)
-        inner.addWidget(_title("Analyze a recording"))
+        inner = box.body
+        inner.setContentsMargins(24, 12, 24, 12)       # tight: preview, progress and log must fit the smallest window
+        inner.setSpacing(6)
+        inner.addWidget(theme.page_header("Analyze a recording"))
 
         self.drop = QPushButton("Drop a video here, or click to choose")
         self.drop.setMinimumHeight(80)
-        self.drop.setStyleSheet("QPushButton { border: 2px dashed palette(mid); border-radius: 8px; }")
+        self.drop.setIcon(theme.icon("fa6s.file-video", theme.MUTED))
+        self.drop.setStyleSheet("QPushButton { background: transparent; border: 2px dashed palette(mid);"
+                                " border-radius: 8px; }"
+                                f"QPushButton:hover, QPushButton:focus {{ border-color: {theme.ACCENT}; }}")
         self.drop.setToolTip("Any recording: MP4, MKV, MOV… Your voice is found by itself, on its own audio track "
                              "or mixed with the game.")
         self.drop.clicked.connect(self._browse)
@@ -443,7 +436,7 @@ class AnalyzeTab(Step):
 
         # The chosen recording, to watch before analysing it.
         self.preview = QVideoWidget()
-        self.preview.setMinimumSize(480, 270)
+        self.preview.setMinimumSize(320, 180)
         inner.addWidget(self.preview, 1)
         self.play_box = QWidget()
         play_row = QHBoxLayout(self.play_box)
@@ -483,7 +476,7 @@ class AnalyzeTab(Step):
         self.game_combo.currentIndexChanged.connect(self._game_changed)
         row.addWidget(self.game_combo)
         row.addSpacing(12)
-        self.language_combo = QComboBox()      # shown in File > Settings (no parent until the dialog takes it)
+        self.language_combo = QComboBox()      # shown in Settings (no parent until the dialog takes it)
         for code, name in LANGUAGE_CHOICES:
             self.language_combo.addItem(name, code)
         self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(self.prefs.get("app/language"))))
@@ -499,9 +492,8 @@ class AnalyzeTab(Step):
         self.min_ai.setToolTip("The AI reviews every candidate (0-10); only moments it scores at least this are "
                                "kept. Moments you marked by saying \"clipar agora\" always stay.")
         self.min_ai.valueChanged.connect(lambda v: self.prefs.set("app/min_ai", round(v * 2) / 2))
-        self.options_label = QLabel()
-        self.options_label.setStyleSheet("color: #6f6f6f;")
-        self.options_label.setToolTip("Change them in File → Settings")
+        self.options_label = theme.muted(QLabel())
+        self.options_label.setToolTip("Change them in Settings")
         self.language_combo.currentIndexChanged.connect(self._show_options)
         self.min_ai.valueChanged.connect(self._show_options)
         row.addWidget(self.options_label)
@@ -519,14 +511,13 @@ class AnalyzeTab(Step):
         self.bar.setTextVisible(True)
         inner.addWidget(self.bar)
         self.status = _elastic(QLabel())
-        inner.addWidget(self.status)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(300)
-        self.log.setFixedHeight(120)
+        self.log.setFixedHeight(88)
         inner.addWidget(self.log)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
+        buttons = QHBoxLayout()          # the status line, with the buttons that act on the running analysis
+        buttons.addWidget(self.status, 1)
         self.enough_button = QPushButton("Use what we have")
         self.enough_button.setToolTip("Stop the AI review now: reviewed clips keep the AI's judgement, the rest the "
                                       "detectors' score.")
@@ -725,7 +716,7 @@ class AnalyzeTab(Step):
         self._running(False)
         if not analysis.moments:
             self.status.setText(f"No clips with AI score ≥ {self.min_ai.value():g}.")
-            self.status.setToolTip("Nothing stood out in this recording. Tabs 2-4 still show the previous one."
+            self.status.setToolTip("Nothing stood out in this recording. AI Moments, Select and Create still show the previous one."
                                    if self.window() is not None else "")
             return
         self.status.setText(f"Done: {len(analysis.moments)} clips.")
@@ -766,18 +757,18 @@ REVERSE_TICK_MS = 100    # "2× back": the player cannot play backwards, so it j
 LOOP_SLACK_S = 0.5       # how far outside the clip the playhead may be and still count as "in the clip"
 LIST_THUMB = QSize(112, 63)
 CHECKBOX_STYLE = ("QTableView::indicator { width: 16px; height: 16px; border-radius: 3px; }"
-                  "QTableView::indicator:unchecked { border: 2px solid #6f6f6f; background: palette(base); }"
+                  "QTableView::indicator:unchecked { border: 2px solid #9a9db0; background: palette(base); }"
                   "QTableView::indicator:checked { border: 2px solid #8e6a00; background: #f1c21b; }")
 PICKED_BG = QColor(241, 194, 27, 90)   # selected for a reel: a yellow wash, in the list and the table
 
 
 class ClipsTab(Step):
-    """Tab 2: watch the clips and fix their cuts.
+    """AI Moments: watch the clips and fix their cuts.
 
     A selected clip loops (skipping the menus cut from it). Right-click it on the timeline or in the
     list, "Edit cut": the edit row unlocks -- Start/End ±0.5 s, "here" at the playhead, or drag its
-    edges -- and playback runs freely until the cut is saved or cancelled. Ctrl + wheel anywhere in the
-    tab zooms the timeline. Edits last for this session.
+    edges -- and playback runs freely until the cut is saved or cancelled. Ctrl + wheel anywhere on the
+    page zooms the timeline. Edits last for this session.
     """
 
     def __init__(self, prefs: Prefs, session: Session) -> None:
@@ -792,8 +783,11 @@ class ClipsTab(Step):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self.summary = _elastic(QLabel())
-        layout.addWidget(self.summary)
+        header = theme.page_header("AI Moments")
+        self.summary = _elastic(header.subtitle_label)      # filled when a recording is loaded
+        self.summary.setWordWrap(False)
+        self.summary.setVisible(True)
+        layout.addWidget(header)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.cards = QListWidget()
@@ -801,7 +795,7 @@ class ClipsTab(Step):
         self.cards.setIconSize(LIST_THUMB)
         self.cards.setSpacing(2)
         self.cards.setMinimumWidth(260)
-        self.cards.setToolTip("Right-click a clip to edit its cut. Yellow: selected for a reel (tab 3).")
+        self.cards.setToolTip("Right-click a clip to edit its cut. Yellow: selected for a reel (Select).")
         self.cards.currentItemChanged.connect(self._card_changed)
         self.cards.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.cards.customContextMenuRequested.connect(self._card_menu)
@@ -875,11 +869,14 @@ class ClipsTab(Step):
         controls.addWidget(self.whole_button)
         layout.addLayout(controls)
 
+        # One line that has to fit the narrowest window: tight spacing and padding.
         edit_row = QHBoxLayout()
-        edit_row.addStretch(1)
+        edit_row.setSpacing(4)
         self.edit_box = QWidget()
+        self.edit_box.setStyleSheet("QPushButton { padding: 5px 6px; }")
         edits = QHBoxLayout(self.edit_box)
         edits.setContentsMargins(0, 0, 0, 0)
+        edits.setSpacing(4)
         for text, tip, action in (("Start −", f"Start {EDIT_STEP_S:g} s earlier", lambda: self._nudge("start", -EDIT_STEP_S)),
                                   ("Start +", f"Start {EDIT_STEP_S:g} s later", lambda: self._nudge("start", EDIT_STEP_S)),
                                   ("Start here", "Start at the playhead", lambda: self._here("start"))):
@@ -889,7 +886,7 @@ class ClipsTab(Step):
             edits.addWidget(button)
         self.range_label = QLabel()
         self.range_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.range_label.setMinimumWidth(230)
+        self.range_label.setMinimumWidth(170)
         edits.addWidget(self.range_label)
         for text, tip, action in (("End here", "End at the playhead", lambda: self._here("end")),
                                   ("End −", f"End {EDIT_STEP_S:g} s earlier", lambda: self._nudge("end", -EDIT_STEP_S)),
@@ -904,24 +901,19 @@ class ClipsTab(Step):
         edit_row.addStretch(1)
         # Saving is its own step: on the far right, in colour, with a word on whether there is anything to save.
         self.edit_state = QLabel()
-        self.edit_state.setMinimumWidth(130)
+        self.edit_state.setMinimumWidth(90)
         self.edit_state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         edit_row.addWidget(self.edit_state)
         self.save_button = QPushButton("✔  Save cut")
         self.save_button.setToolTip("Keep the new cut (also: right-click the timeline → Save cut)")
         self.save_button.clicked.connect(self._save_edit)
-        self.save_button.setStyleSheet(
-            "QPushButton { background: #24a148; color: white; font-weight: bold; border-radius: 4px;"
-            " padding: 4px 16px; } QPushButton:hover { background: #198038; }"
-            " QPushButton:disabled { background: #c6c6c6; color: #f4f4f4; }")
+        theme.set_role(self.save_button, "success")
         self.cancel_edit_button = QPushButton("✖  Cancel")
         self.cancel_edit_button.setToolTip("Back to the cut as it was (also: right-click the timeline → Cancel edit)")
         self.cancel_edit_button.clicked.connect(self._cancel_edit)
-        self.cancel_edit_button.setStyleSheet(
-            "QPushButton { background: #da1e28; color: white; font-weight: bold; border-radius: 4px;"
-            " padding: 4px 16px; } QPushButton:hover { background: #a2191f; }"
-            " QPushButton:disabled { background: #c6c6c6; color: #f4f4f4; }")
+        theme.set_role(self.cancel_edit_button, "danger")
         for button in (self.save_button, self.cancel_edit_button):
+            button.setStyleSheet("QPushButton { padding: 4px 8px; }")
             button.setMinimumHeight(32)
             button.setEnabled(False)
             edit_row.addWidget(button)
@@ -963,7 +955,7 @@ class ClipsTab(Step):
     def showEvent(self, event) -> None:
         if self.analysis is not None:
             self.loop_timer.start()
-        QApplication.instance().installEventFilter(self)   # Ctrl + wheel anywhere in this tab
+        QApplication.instance().installEventFilter(self)   # Ctrl + wheel anywhere on this page
         super().showEvent(event)
 
     def hideEvent(self, event) -> None:
@@ -971,7 +963,7 @@ class ClipsTab(Step):
         super().hideEvent(event)
 
     def eventFilter(self, watched, event) -> bool:
-        """Ctrl + wheel anywhere over this tab zooms the timeline -- the video included, which Qt shows in a
+        """Ctrl + wheel anywhere over this page zooms the timeline -- the video included, which Qt shows in a
         native window of its own, so the pointer position decides, not which object got the event."""
         if (event.type() != QEvent.Type.Wheel or not event.modifiers() & Qt.KeyboardModifier.ControlModifier
                 or not self.isVisible() or QApplication.activeModalWidget() is not None):
@@ -1101,7 +1093,7 @@ class ClipsTab(Step):
         self._select(index)
 
     def open_clip(self, index: int) -> None:
-        """Show and play this clip (from the timeline, or a double-click in tab 3)."""
+        """Show and play this clip (from the timeline, or a double-click in Select)."""
         item = self._card(index)
         if item is None:
             return
@@ -1300,9 +1292,9 @@ class ClipsTab(Step):
         if self.editing is None:
             self.edit_state.setText("")
         elif self.ranges[self.editing] != self.edit_from:
-            self.edit_state.setText("<b style='color:#da1e28'>● Not saved</b>")
+            self.edit_state.setText(f"<b style='color:{theme.DANGER_HOVER}'>● Not saved</b>")
         else:
-            self.edit_state.setText("<span style='color:#6f6f6f'>No changes yet</span>")
+            self.edit_state.setText(f"<span style='color:{theme.MUTED}'>No changes yet</span>")
 
     def _set_range(self, start: float, end: float, edge: str) -> None:
         if self.editing is None:
@@ -1423,8 +1415,8 @@ class _Sortable(QTableWidgetItem):
 
 
 class SelectTab(Step):
-    """Tab 3: every clip in a table; check the ones that become reels. Click a row to preview it,
-    double-click to open it in tab 2."""
+    """Select: every clip in a table; check the ones that become reels. Click a row to preview it,
+    double-click to open it in AI Moments."""
 
     open_clip = Signal(int)
 
@@ -1442,6 +1434,7 @@ class SelectTab(Step):
         self.previewing: int | None = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(theme.page_header("Select"))
 
         top = QHBoxLayout()
         top.addWidget(QLabel("Show AI ≥"))
@@ -1450,7 +1443,7 @@ class SelectTab(Step):
         self.min_score.setSingleStep(0.5)
         self.min_score.setDecimals(1)
         self.min_score.setToolTip("Show only clips the AI scored at least this (checked clips always show). "
-                                  "What the analysis keeps is set in File → Settings.")
+                                  "What the analysis keeps is set in Settings.")
         self.min_score.valueChanged.connect(self._filter)
         top.addWidget(self.min_score)
         top.addWidget(QLabel("Type"))
@@ -1481,7 +1474,9 @@ class SelectTab(Step):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setIconSize(LIST_THUMB)
-        self.table.setStyleSheet(CHECKBOX_STYLE)
+        # No highlight painted under the current row: it would turn a selected clip's yellow into violet
+        # (KeepBackground draws the current row itself).
+        self.table.setStyleSheet(CHECKBOX_STYLE + "QTableView { selection-background-color: transparent; }")
         self.table.setItemDelegate(KeepBackground(self.table))
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(LIST_THUMB.height() + 8)
@@ -1502,16 +1497,15 @@ class SelectTab(Step):
         self.table.cellDoubleClicked.connect(lambda row, _c: self._open_row(row))
         splitter.addWidget(self.table)
 
-        side = QWidget()
-        side_layout = QVBoxLayout(side)
-        side_layout.setContentsMargins(0, 0, 0, 0)
+        side = theme.Card()
+        side_layout = side.body
         self.video = QVideoWidget()
-        self.video.setMinimumSize(320, 180)
+        self.video.setMinimumSize(280, 158)
         side_layout.addWidget(self.video, 1)
         self.preview_label = _elastic(QLabel())
         self.preview_label.setWordWrap(True)
         side_layout.addWidget(self.preview_label)
-        open_button = QPushButton("Open in Clips")
+        open_button = QPushButton("Open in AI Moments")
         open_button.setToolTip("Watch it on the timeline and edit its cut (or double-click the row)")
         open_button.clicked.connect(lambda: self._open_row(self.table.currentRow()))
         side_layout.addWidget(open_button)
@@ -1718,10 +1712,11 @@ class SelectTab(Step):
 
 
 class ShortsStep(Step):
-    """Tab 4: watch each reel as it will come out, set framing and options, render; then watch the files."""
+    """Create: watch each reel as it will come out, set framing and options, render; then watch the files."""
 
     restart = Signal()
     mode_changed = Signal(str)   # "ready" | "rendering" | "done"
+    generated = Signal()         # "Generate" made all its reels (not "Render this reel", cancel or failure)
 
     def __init__(self, prefs: Prefs) -> None:
         super().__init__()
@@ -1733,8 +1728,10 @@ class ShortsStep(Step):
         self.fps = 30.0
         self._drag_span: tuple[float, float] | None = None       # the teaser when the bar drag began
         self._rendering: list[int] = []                         # rows the running render makes
+        self._every = False                                    # it was started by "Generate"
+        self._finished: tuple | None = None                    # what the last finished render was made of and wrote
         self._how: dict[tuple, dict] = {}                      # how each of them is made (history.made)
-        self.render_count = 0                                   # renders finished in this session (tab 5 shows the latest)
+        self.render_count = 0                                   # renders finished in this session (Upload shows the latest)
         self.render_runner = JobRunner(self)
         self.render_runner.message.connect(self._message)
         self.render_runner.progress.connect(self._progress)
@@ -1762,12 +1759,13 @@ class ShortsStep(Step):
         self.preview_button.setChecked(True)
         view_row.addStretch(1)
         left.addLayout(view_row)
-        layout.addLayout(left, 1)
+        layout.addLayout(left, 2)
 
         right = QVBoxLayout()
-        right.addWidget(_title("Make reels"))
-        self.summary = _elastic(QLabel())
-        right.addWidget(self.summary)
+        header = theme.page_header("Create")
+        self.summary = _elastic(header.subtitle_label)      # filled by prepare()
+        self.summary.setVisible(True)
+        right.addWidget(header)
         self.clip_list = QListWidget()
         self.clip_list.setToolTip('Click a reel to watch it. Rendered ones (✅) can be watched as the file: '
                                   '"Rendered reel" under the player.')
@@ -1787,14 +1785,16 @@ class ShortsStep(Step):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(self.panel)
         right.addWidget(scroll, 4)
-        self.dest_label = _elastic(QLabel())
+        output = theme.Card()                       # where it goes, how far it is, and the buttons: always in sight
+        output.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)    # spare height: the settings'
+        self.dest_label = theme.muted(_elastic(QLabel()))
         self.dest_label.setWordWrap(True)
-        right.addWidget(self.dest_label)
+        output.body.addWidget(self.dest_label)
         self.bar = QProgressBar()
         self.bar.setMinimumHeight(20)
-        right.addWidget(self.bar)
+        output.body.addWidget(self.bar)
         self.status = _elastic(QLabel())
-        right.addWidget(self.status)
+        output.body.addWidget(self.status)
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
@@ -1803,7 +1803,7 @@ class ShortsStep(Step):
         self.open_button.clicked.connect(self._open_dest)
         buttons.addWidget(self.open_button)
         self.new_button = QPushButton("New video")
-        self.new_button.setToolTip("Analyze another recording (tab 1)")
+        self.new_button.setToolTip("Analyze another recording")
         self.new_button.setMinimumHeight(34)
         self.new_button.clicked.connect(self.restart.emit)
         buttons.addWidget(self.new_button)
@@ -1817,11 +1817,13 @@ class ShortsStep(Step):
         self.one_button.clicked.connect(lambda: self._generate([self.clip_list.currentRow()]))
         buttons.addWidget(self.one_button)
         self.go_button = _primary("Generate")
+        self.go_button.setMinimumWidth(140)         # four buttons share this row once the reels are made
         self.go_button.setToolTip("Render the selected clips as 1080×1920 reels")
-        self.go_button.clicked.connect(lambda: self._generate(list(range(len(self.clips)))))
+        self.go_button.clicked.connect(lambda: self._generate(list(range(len(self.clips))), every=True))
         buttons.addWidget(self.go_button)
-        right.addLayout(buttons)
-        layout.addLayout(right, 1)
+        output.body.addLayout(buttons)
+        right.addWidget(output)
+        layout.addLayout(right, 3)
 
     def prepare(self, analysis: Analysis, clips: list[tuple[float, float, float, str, dict]]) -> None:
         if self.analysis is None or self.analysis.path != analysis.path:
@@ -1831,6 +1833,10 @@ class ShortsStep(Step):
             except Exception:  # noqa: BLE001 -- only the frame step needs it
                 self.fps = 30.0
         previous = self.clip_list.currentRow()
+        # Coming back to a finished render (Generate moves on to Upload): while it is still of these clips and its
+        # files are there, the status, the full bar and the "done" buttons stay.
+        done = (self.mode == "done" and self._finished is not None
+                and self._finished[:2] == (analysis.path, clips) and all(p.is_file() for p in self._finished[2]))
         self.analysis, self.clips = analysis, clips
         self._restore_rendered()
         self._show_dest()
@@ -1846,18 +1852,19 @@ class ShortsStep(Step):
         if clips:
             self.clip_list.setCurrentRow(min(max(previous, 0), len(clips) - 1))
         self.clip_list.blockSignals(False)
-        self.bar.setRange(0, 100)
-        self.bar.setValue(0)
-        self.status.setText("")
+        if not done:
+            self.bar.setRange(0, 100)
+            self.bar.setValue(0)
+            self.status.setText("")
         self.go_button.setText(f"Generate {len(clips)} reel{'s' if len(clips) != 1 else ''}")
-        self._set_mode("ready")
+        self._set_mode("done" if done else "ready")
         self.panel.cuts = [(c[0], c[1]) for c in clips]
         self.panel.set_recording(analysis.path)
         if clips:
             self._show_row(self.clip_list.currentRow(), play=False)
         else:
             self.panel.set_reel(None)
-            self.player.clear("No reels selected (tab 3)")
+            self.player.clear("No reels selected (Select)")
 
     def _restore_rendered(self) -> None:
         """Reels made in an earlier session, from the recording's _shorts.json."""
@@ -2005,7 +2012,7 @@ class ShortsStep(Step):
         """The reels of the recording open: in its own folder of cache/."""
         return library.reels_dir(self.analysis.path)
 
-    def _generate(self, rows: list[int]) -> None:
+    def _generate(self, rows: list[int], every: bool = False) -> None:
         rows = [r for r in rows if 0 <= r < len(self.clips)]
         if self.analysis is None or not rows:
             return
@@ -2028,7 +2035,7 @@ class ShortsStep(Step):
         cancel = video_io.Canceller()
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
-        self._rendering = rows
+        self._rendering, self._every = rows, every
         from . import history          # noted now: the settings may change before the render ends
 
         self._how = {self._cut(r): history.made(self._item(r), self.clips[r][3], self.clips[r][4] or {},
@@ -2063,9 +2070,12 @@ class ShortsStep(Step):
         self.status.setText(f"✅ {len(written)} reel{'s' if len(written) != 1 else ''} saved")
         self.status.setToolTip(str(self._dest()) + (f"\nAdded to the evaluation set as {learned}" if learned else ""))
         self.render_count += 1
+        self._finished = (self.analysis.path, list(self.clips), list(written)) if self.analysis is not None else None
         self._set_mode("done")
         # The player stays on the Preview, with the teaser, framing and overlays the reel was set up with:
-        # the finished file is one click away ("Rendered reel") and is what tab 5 plays.
+        # the finished file is one click away ("Rendered reel") and is what Upload plays.
+        if self._every:
+            self.generated.emit()          # last: the window moves to Upload, which reads what was written above
 
     def _record_picks(self, rows: list[int]) -> str | None:
         """The reels just made become labels in the evaluation set: what the AI should have ranked first."""
@@ -2103,27 +2113,27 @@ class ShortsStep(Step):
             target.write_text("\n".join(lines), encoding="utf-8")
         except OSError:
             pass
-        # The same, as the manifest tab 5 uploads from.
+        # The same, as the manifest Upload posts from.
         from . import youtube
 
         rendered = [(self.rendered[c[:2]], c[0], c[1], upload_title(c, edits), start_description(getattr(self, "prefs", None), self.analysis.game, c[4] or {}))
                     for c in self.clips if c[:2] in self.rendered]
         typed = {self.rendered[c[:2]].name for c in self.clips if c[:2] in self.rendered and _typed_title(c, edits)}
-        try:   # in the folder of the latest render: the one manifest() hands tab 5
+        try:   # in the folder of the latest render: the one manifest() hands Upload
             youtube.record_render(made[-1][0].parent, self.analysis.path, self.analysis.game, rendered, retitled=typed,
                                   how={self.rendered[cut].name: made for cut, made in (how or {}).items()})
         except OSError:
             pass
 
     def last_rendered(self) -> Path | None:
-        """The reel tab 5 opens on: the one picked in the list if it was rendered, else the latest rendered."""
+        """The reel Upload opens on: the one picked in the list if it was rendered, else the latest rendered."""
         cut = self._cut(self.clip_list.currentRow())
         if cut is not None and cut in self.rendered:
             return self.rendered[cut]
         return list(self.rendered.values())[-1] if self.rendered else None
 
     def manifest(self) -> Path | None:
-        """The _shorts.json of the recording rendered in this session, for tab 5 to open."""
+        """The _shorts.json of the recording rendered in this session, for Upload to open."""
         from . import youtube
 
         if self.analysis is None or not self.rendered:
