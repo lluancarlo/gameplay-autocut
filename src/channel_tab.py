@@ -1,6 +1,7 @@
 """Channel > Report: how the channel's videos are doing (the work itself is in channel.py).
 
-Nothing is read until Refresh is pressed. It needs no recording, only the YouTube sign-in.
+Nothing is read until Refresh is pressed, or a video is selected to see where its viewers leave.
+It needs no recording, only the YouTube sign-in.
 """
 
 from __future__ import annotations
@@ -8,20 +9,20 @@ from __future__ import annotations
 from datetime import date
 from html import escape
 
-from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
+    QPushButton, QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget,
 )
 
-from . import ai_coach, channel, coach, history, library, theme, video_io, youtube
+from . import ai_coach, channel, coach, retention, theme, video_io, youtube
 from .steps import JobRunner, Prefs, Step, _elastic, _primary
 
 # (heading, what it shows, the text of a number, tooltip); the three to improve are marked ★
 COLUMNS = (
     ("Title", lambda v: v.title, str, "Double-click a video to open it in Studio"),
-    ("Published", lambda v: v.published, str, ""),
+    ("Published", lambda v: v.published_at or v.published, str, ""),
     ("Views", lambda v: v.views, lambda n: f"{n:,}", "Every start or replay"),
     ("★ Stayed", lambda v: v.stayed, lambda n: f"{n:.0f}%",
      "Engaged views ÷ views. A rough stand-in for Studio's “Stayed to watch”, which the API does not give"),
@@ -29,10 +30,15 @@ COLUMNS = (
     ("★ Likes /1k", lambda v: v.likes_per_1000, lambda n: f"{n:.1f}", "Likes per 1,000 engaged views"),
     ("★ Subs /1k", lambda v: v.subscribers_per_1000, lambda n: f"{n:.2f}",
      "Subscribers gained per 1,000 engaged views"),
+    ("Avg time", lambda v: v.duration, lambda n: f"{n:.0f} s", "Average view duration"),
+    ("Shares", lambda v: v.shares, lambda n: f"{n:,}", ""),
+    ("Comments", lambda v: v.comments, lambda n: f"{n:,}", ""),
+    ("Subs lost", lambda v: v.lost, lambda n: f"{n:,}", "Unsubscribed from this video's page"),
     ("Hours", lambda v: v.minutes / 60, lambda n: f"{n:,.1f}", "Watch time"),
     ("Coach", lambda v: "", str, "Compared with your own typical Short"),
 )
-VIEWS = 2
+PUBLISHED = 1
+EXTRA = tuple(i for i, c in enumerate(COLUMNS) if c[0] in ("Avg time", "Shares", "Comments", "Subs lost"))
 COACH = len(COLUMNS) - 1
 # (heading, value) of the figures above the table
 TILES = (
@@ -57,6 +63,130 @@ class _Cell(QTableWidgetItem):
         return self.value < other.value
 
 
+KINDS = (("All videos", ""), ("Shorts", "short"), ("Long videos", "long"))
+SOURCES = {"SHORTS": "Shorts feed", "SUBSCRIBER": "Home and subscriptions", "YT_SEARCH": "Search",
+           "YT_CHANNEL": "Channel pages", "EXT_URL": "Other sites", "RELATED_VIDEO": "Suggested videos",
+           "NO_LINK_OTHER": "Direct or unknown", "PLAYLIST": "Playlists", "NOTIFICATION": "Notifications"}
+
+
+class RetentionChart(QWidget):
+    """The share still watching along the video (and, dashed, against videos of similar length), the
+    steepest fall marked. A click asks for that second."""
+
+    clicked = Signal(int)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.curve: retention.Retention | None = None
+        self.length = 0.0
+        self.drop: float | None = None          # its second
+        self.setMinimumHeight(130)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_curve(self, curve: retention.Retention | None, length: float) -> None:
+        found = retention.summary(curve, length)
+        self.curve = curve if found is not None else None
+        self.length, self.drop = length, found.drop_second if found else None
+        self.setVisible(self.curve is not None)
+        self.update()
+
+    def _plot(self) -> QRectF:
+        return QRectF(40, 8, max(self.width() - 68, 1), max(self.height() - 28, 1))
+
+    def second_at(self, x: float) -> float:
+        plot = self._plot()
+        return min(max((x - plot.left()) / plot.width(), 0.0), 1.0) * self.length
+
+    def paintEvent(self, _event) -> None:
+        if self.curve is None:
+            return
+        plot, curve = self._plot(), self.curve
+        top = max(1.0, max(curve.watching))
+
+        def at(share: float, value: float) -> QPointF:
+            return QPointF(plot.left() + share * plot.width(), plot.bottom() - value / top * plot.height())
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for value in (0.0, 0.5, 1.0):
+            painter.setPen(QPen(QColor(theme.BORDER_SOFT), 1))
+            painter.drawLine(at(0, value), at(1, value))
+            painter.setPen(QColor(theme.MUTED))
+            painter.drawText(QRectF(0, at(0, value).y() - 8, 36, 16),
+                             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{value:.0%}")
+        for share in (0.0, 0.25, 0.5, 0.75, 1.0):
+            x = at(share, 0).x()
+            painter.drawText(QRectF(x - 25, plot.bottom() + 3, 50, 16), Qt.AlignmentFlag.AlignHCenter,
+                             f"{share * self.length:.0f} s")
+        if len(curve.relative) == len(curve.times):
+            painter.setPen(QPen(QColor(theme.MUTED), 1, Qt.PenStyle.DashLine))
+            painter.drawPolyline(QPolygonF([at(t, v) for t, v in zip(curve.times, curve.relative)]))
+        painter.setPen(QPen(QColor(theme.ACCENT_HOVER), 2))
+        painter.drawPolyline(QPolygonF([at(t, v) for t, v in zip(curve.times, curve.watching)]))
+        if self.drop is not None and self.length:
+            x = at(self.drop / self.length, 0).x()
+            painter.setPen(QPen(QColor(theme.DANGER_HOVER), 1, Qt.PenStyle.DashLine))
+            painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
+
+    def mouseMoveEvent(self, event) -> None:
+        if self.curve is None:
+            return
+        second = self.second_at(event.position().x())
+        share = second / self.length
+        index = min(range(len(self.curve.times)), key=lambda i: abs(self.curve.times[i] - share))
+        QToolTip.showText(event.globalPosition().toPoint(),
+                          f"{second:.0f} s: {self.curve.watching[index]:.0%} watching. Click to watch from here", self)
+
+    def mousePressEvent(self, event) -> None:
+        if self.curve is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(int(self.second_at(event.position().x())))
+
+
+def curve_text(curve: retention.Retention, length: float) -> str:
+    """What is written under the chart: the curve in words, then where the views came from."""
+    lines = []
+    found = retention.summary(curve, length)
+    if found is None:
+        lines.append(f"YouTube did not answer: {curve.problem}" if curve.problem else
+                     "YouTube has no retention curve for this video (too few views, or too new).")
+    else:
+        said = [f"At 2 s: {found.at_2s:.0%}", f"at the end: {found.at_end:.0%}"]
+        if found.drop_second is not None:
+            said.append(f"biggest drop: {found.drop:.0%} from {found.drop_second:.0f} s (red line)")
+        if found.replay_second is not None:
+            said.append(f"replayed around {found.replay_second:.0f} s")
+        if found.relative is not None:
+            said.append("dashed: against videos of similar length")
+        lines.append(" · ".join(said))
+    total = sum(curve.sources.values())
+    if total:
+        top = sorted(curve.sources.items(), key=lambda s: s[1], reverse=True)[:3]
+        lines.append("From: " + ", ".join(f"{SOURCES.get(k, k.replace('_', ' ').capitalize())} {v / total:.0%}"
+                                          for k, v in top if v))
+    viewers = [f"{name} {curve.viewers[key][0]:,.0f} views, {curve.viewers[key][1]:.0f}% watched"
+               for key, name in (("SUBSCRIBED", "Subscribers:"), ("UNSUBSCRIBED", "Others:"))
+               if key in curve.viewers]
+    if viewers:
+        lines.append(" · ".join(viewers))
+    return "\n".join(lines)
+
+
+def _read_curves(creds, report: channel.Report, log, cancel: video_io.Canceller) -> None:
+    """The retention of the Shorts the coach compares. The report stands without it."""
+    advice = coach.advise(report)
+    if not advice.metric:
+        return
+    better, weaker = ai_coach.pick(advice.pool, advice.metric)
+    log("Reading where viewers leave…")
+    try:
+        get = youtube.api_get(creds, lambda: cancel.cancelled)
+        for video in better + weaker:
+            retention.read(get, video)
+    except (youtube.NotConnected, youtube.UploadError, youtube.QuotaExceeded) as error:
+        log(f"No retention this time: {error}")
+
+
 class ChannelTab(Step):
     settings_requested = Signal()       # the account lives in Settings
 
@@ -71,6 +201,8 @@ class ChannelTab(Step):
         self.ai_runner = JobRunner(self)            # apart: the numbers show while the AI is still thinking
         self.ai_runner.message.connect(lambda line: self.ai_label.setText(escape(line)))
         self._ai_for: channel.Report | None = None  # the report the running AI job is about
+        self.detail_runner = JobRunner(self)        # one video's retention
+        self._selected = ""                          # the video whose retention is shown
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -80,12 +212,15 @@ class ChannelTab(Step):
         self.days_combo = QComboBox()
         for days in (7, 28, 90):
             self.days_combo.addItem(f"Last {days} days", days)
+        self.days_combo.addItem("All time", 0)
         self.days_combo.setCurrentIndex(max(self.days_combo.findData(prefs.get("youtube/report_days")), 0))
         self.days_combo.currentIndexChanged.connect(self._days_changed)
         top.addWidget(self.days_combo)
-        self.shorts_check = QCheckBox("Shorts only")
-        self.shorts_check.toggled.connect(lambda _on: self._show())
-        top.addWidget(self.shorts_check)
+        self.kind_combo = QComboBox()
+        for name, kind in KINDS:
+            self.kind_combo.addItem(name, kind)
+        self.kind_combo.currentIndexChanged.connect(lambda _i: self._show())
+        top.addWidget(self.kind_combo)
         settings_button = QPushButton("Settings…")
         settings_button.setIcon(theme.icon("fa6s.gear"))
         settings_button.setToolTip("The YouTube account: Settings")
@@ -153,11 +288,41 @@ class ChannelTab(Step):
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)   # the many numbers may scroll
+        self.table.setColumnWidth(0, 260)
+        header.setStretchLastSection(True)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.setSortingEnabled(True)
-        self.table.sortItems(VIEWS, Qt.SortOrder.DescendingOrder)
+        self.table.sortItems(PUBLISHED, Qt.SortOrder.DescendingOrder)
         self.table.cellDoubleClicked.connect(self._open_studio)
         layout.addWidget(self.table, 1)
+
+        # -- the video selected: where its viewers leave
+        self.detail = theme.Card()
+        box = self.detail.body
+        head = QHBoxLayout()
+        self.detail_title = _elastic(QLabel())
+        head.addWidget(self.detail_title, 1)
+        watch = QPushButton("Watch")
+        watch.clicked.connect(lambda: self._watch(0))
+        head.addWidget(watch)
+        close = QPushButton("Close")
+        close.clicked.connect(self.table.clearSelection)
+        head.addWidget(close)
+        box.addLayout(head)
+        self.chart = RetentionChart()
+        self.chart.clicked.connect(self._watch)
+        box.addWidget(self.chart)
+        self.detail_label = theme.muted(QLabel())
+        _elastic(self.detail_label)
+        self.detail_label.setWordWrap(True)
+        self.detail_label.setTextFormat(Qt.TextFormat.PlainText)
+        # Room for its four lines: a wrapping label is otherwise squeezed under the chart.
+        self.detail_label.setMinimumHeight(5 * self.detail_label.fontMetrics().lineSpacing())
+        box.addWidget(self.detail_label)
+        self.detail.setVisible(False)
+        layout.addWidget(self.detail)
 
         self.status = _elastic(QLabel("Press Refresh to read your channel's numbers."))
         layout.addWidget(self.status)
@@ -176,7 +341,10 @@ class ChannelTab(Step):
         cancel = video_io.Canceller()
 
         def job(log, _progress):
-            return channel.fetch(youtube.credentials(), days, log, lambda: cancel.cancelled)
+            creds = youtube.credentials()
+            report = channel.fetch(creds, days, log, lambda: cancel.cancelled)
+            _read_curves(creds, report, log, cancel)
+            return report
 
         self.runner.start(job, cancel, self._fetched, self._failed)
         self._busy(True)
@@ -205,15 +373,15 @@ class ChannelTab(Step):
             self.ai_label.setVisible(False)
             return
         self.ai_label.setVisible(True)
-        self.ai_label.setText("The AI will look at your openings…")
+        self.ai_label.setText("The AI is comparing your Shorts…")
         if self.ai_runner.busy():
             self.ai_runner.stop()              # about older numbers: it starts again when it has ended
             return
-        cancel, folders = video_io.Canceller(), library.reel_folders()
+        cancel = video_io.Canceller()
         self._ai_for = report
 
         def job(log, _progress):
-            return ai_coach.suggest(report, folders, cancel, log)
+            return ai_coach.suggest(report, cancel, log)
 
         self.ai_runner.start(job, cancel, self._ai_done, self._ai_failed, self._ai_cancelled)
 
@@ -222,13 +390,12 @@ class ChannelTab(Step):
             self.ask_ai()
             return
         used = "; ".join(suggestion.videos)
-        still = (f"<b>The AI saw no action</b> in the opening of {suggestion.still} of {suggestion.seen} Shorts.<br>"
-                 if suggestion.still else "")
         self.ai_label.setText(
-            f"<b>AI suggestion</b><br>{still}"
+            f"<b>AI suggestion</b><br>"
             f"<b>What differs:</b> {escape(suggestion.observation)}<br>"
             f"<b>Try next:</b> {escape(suggestion.experiment)}<br>"
-            f"<small>Compared {suggestion.compared} Shorts, saw {suggestion.seen} openings"
+            f"<small>Compared {suggestion.compared} Shorts from YouTube's numbers, "
+            f"{suggestion.curves} with a retention curve"
             + (f" · relied on: {escape(used)}" if used else "") + "</small>")
         self.ai_label.setVisible(True)
 
@@ -264,20 +431,25 @@ class ChannelTab(Step):
     def _videos(self) -> list[channel.Video]:
         if self.report is None:
             return []
-        return [v for v in self.report.videos if v.short or not self.shorts_check.isChecked()]
+        kind = self.kind_combo.currentData()
+        return [v for v in self.report.videos if not kind or v.short == (kind == "short")]
 
     def _show(self) -> None:
         videos = self._videos()
-        made = history.load()
-        advice = coach.advise(self.report, made) if self.report is not None else None
-        self._show_coach(advice, made)
+        advice = coach.advise(self.report) if self.report is not None else None
+        self._show_coach(advice)
         notes = advice.notes if advice else {}
         self.export_button.setEnabled(bool(videos) and not self.runner.busy())
+        for column in EXTRA:
+            self.table.setColumnHidden(column, self.report is not None and self.report.basic)
+        selected = self._selected
+        self.table.blockSignals(True)
+        self.table.selectionModel().clear()          # the current row too: Qt would select its neighbor
         self.table.setSortingEnabled(False)          # or rows move while they are being filled
         self.table.setRowCount(len(videos))
         for row, video in enumerate(videos):
             for column, (_heading, value, text, _tip) in enumerate(COLUMNS):
-                item = _Cell(value(video), text(value(video)))
+                item = _Cell(value(video), video.published if column == PUBLISHED else text(value(video)))
                 if column == COACH:
                     said = ", ".join(notes.get(video.video_id, []))
                     item = _Cell(said, said)
@@ -286,18 +458,25 @@ class ChannelTab(Step):
                     item.setToolTip(video.title)
                 self.table.setItem(row, column, item)
         self.table.setSortingEnabled(True)
+        for row in range(self.table.rowCount()):
+            if self.table.item(row, 0).data(Qt.ItemDataRole.UserRole) == selected:
+                self.table.selectRow(row)
+        self.table.blockSignals(False)
+        self._selection_changed()
         if self.report is None:
             for figure in self.figures:
                 figure.setText("—")
             return
-        totals = self.report.shorts if self.shorts_check.isChecked() else self.report.totals
+        totals = {"": self.report.totals, "short": self.report.shorts,
+                  "long": self.report.long or channel.Stats()}[self.kind_combo.currentData()]
         for figure, (_heading, value) in zip(self.figures, TILES):
             figure.setText(value(totals))
         start, end = (f"{d:%d %b}" for d in (self.report.start, self.report.end))
-        self.status.setText(f"{start} – {end} · {len(videos)} videos · YouTube's numbers run 2–3 days behind.")
+        span = f"All time to {end}" if self.report.all_time else f"{start} – {end}"
+        self.status.setText(f"{span} · {len(videos)} videos · YouTube's numbers run 2–3 days behind.")
         self.status.setToolTip(self.status.text())
 
-    def _show_coach(self, advice: coach.Advice | None, made: dict) -> None:
+    def _show_coach(self, advice: coach.Advice | None) -> None:
         self.coach_panel.setVisible(advice is not None)
         if advice is None:
             return
@@ -310,11 +489,68 @@ class ChannelTab(Step):
             lines = [f"<b>{heading}: {coach.NAMES.get(advice.metric, '')}{game}</b>"]
             for video in videos:
                 title = video.title if len(video.title) <= 40 else video.title[:39] + "…"
-                how = history.describe(made.get(video.video_id))
                 lines.append(f"{coach.shown(advice.metric, getattr(video, advice.metric))} · "
-                             f'<a href="{youtube.studio_url(video.video_id)}">{escape(title)}</a>'
-                             + (f"<br><small>{escape(how)}</small>" if how else ""))
+                             f'<a href="{youtube.studio_url(video.video_id)}">{escape(title)}</a>')
             label.setText("<br>".join(lines))
+
+    # -- one video's retention
+
+    def _video(self, video_id: str) -> channel.Video | None:
+        videos = self.report.videos if self.report is not None else []
+        return next((v for v in videos if v.video_id == video_id), None)
+
+    def _selection_changed(self) -> None:
+        rows = self.table.selectionModel().selectedRows()
+        video = self._video(self.table.item(rows[0].row(), 0).data(Qt.ItemDataRole.UserRole)) if rows else None
+        self._selected = video.video_id if video else ""
+        self.detail.setVisible(video is not None)
+        # The narrowest window has room for the advice or for one video's curve, not both.
+        self.coach_panel.setVisible(video is None and self.report is not None)
+        if video is None:
+            return
+        self.detail_title.setText(video.title)
+        self.detail_title.setToolTip(video.title)
+        kept = retention.load().get(video.video_id)
+        if kept is not None and kept.fetched == date.today().isoformat():
+            self._show_curve(video, kept)
+        elif video.privacy in ("private", "unlisted") and not video.views:
+            self.chart.set_curve(None, 0)
+            self.detail_label.setText("Not public yet: there is nothing to show.")
+        else:
+            self.chart.set_curve(None, 0)
+            self.detail_label.setText("Asking YouTube where viewers leave…")
+            self._read_curve(video)
+
+    def _read_curve(self, video: channel.Video) -> None:
+        if self.detail_runner.busy():
+            return                              # asked again when it ends
+        cancel = video_io.Canceller()
+
+        def job(_log, _progress):
+            return retention.read(youtube.api_get(youtube.credentials(), lambda: cancel.cancelled), video)
+
+        def done(curve: retention.Retention) -> None:
+            if curve.video_id == self._selected:
+                self._show_curve(self._video(self._selected), curve)
+            elif self._selected:
+                self._selection_changed()
+
+        def failed(error: str) -> None:
+            if video.video_id == self._selected:
+                self.detail_label.setText(f"YouTube did not answer: {error}")
+            elif self._selected:
+                self._selection_changed()
+
+        self.detail_runner.start(job, cancel, done, failed)
+
+    def _show_curve(self, video: channel.Video, curve: retention.Retention) -> None:
+        self.chart.set_curve(curve, video.length)
+        self.detail_label.setText(curve_text(curve, video.length))
+
+    def _watch(self, second: int) -> None:
+        if self._selected:
+            at = f"&t={second}s" if second else ""
+            QDesktopServices.openUrl(QUrl(f"https://www.youtube.com/watch?v={self._selected}{at}"))
 
     def _open_studio(self, row: int, _column: int) -> None:
         video_id = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
@@ -335,8 +571,9 @@ class ChannelTab(Step):
     # -- Step
 
     def busy(self) -> bool:
-        return self.runner.busy() or self.ai_runner.busy()
+        return self.runner.busy() or self.ai_runner.busy() or self.detail_runner.busy()
 
     def stop_for_close(self) -> None:
         self.runner.stop_for_close()
         self.ai_runner.stop_for_close()
+        self.detail_runner.stop_for_close()

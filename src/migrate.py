@@ -7,6 +7,7 @@ Files outside the app's folder are copied, checked, and only then deleted.
 from __future__ import annotations
 
 import filecmp
+import json
 import shutil
 from pathlib import Path
 
@@ -28,6 +29,14 @@ def _ini(key: str) -> str:
     return str(QSettings(str(path), QSettings.Format.IniFormat).value(key) or "") if path.is_file() else ""
 
 
+def _read(path: Path) -> dict:
+    """A reel list of an older build."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("not a reel list")
+    return data
+
+
 def reel_lists(output: Path) -> list[Path]:
     folders = [output, Path(_ini("youtube/manifest")).parent if _ini("youtube/manifest") else output]
     return sorted({p for f in folders if f.is_dir() for p in f.glob(f"*{youtube.MANIFEST_SUFFIX}")})
@@ -37,7 +46,7 @@ def _source_folders(output: Path) -> list[Path]:
     folders = [Path(_ini("app/source_dir"))] if _ini("app/source_dir") else []
     for path in reel_lists(output):
         try:
-            folders.append(Path(youtube.Manifest.load(path).source).parent)
+            folders.append(Path(_read(path).get("source", "")).parent)
         except (OSError, ValueError, TypeError, AttributeError):
             continue
     folders += [f / "done" for f in folders]
@@ -85,31 +94,25 @@ def run(output: Path, log=lambda _line: None) -> list[str]:
     cache, old = config.DATA_DIR, old_data()
     cache.mkdir(parents=True, exist_ok=True)
     folders, lists = _source_folders(output), reel_lists(output)
-    open_list = _ini("youtube/manifest")
 
     # -- the reels and their lists
-    moved_list = ""
     for path in lists:
         try:
-            manifest = youtube.Manifest.load(path)
-            source = _find(manifest.source or path.name[:-len(youtube.MANIFEST_SUFFIX)], folders)
-            target = library.remember(source, manifest.game) / "reels"
+            data = _read(path)
+            source = _find(data.get("source") or path.name[:-len(youtube.MANIFEST_SUFFIX)], folders)
+            target = library.remember(source, data.get("game", "")) / "reels"
             log(f"Moving the reels of {source.name}")
-            for short in manifest.shorts:
-                file = manifest.file(short)
+            for short in data.get("shorts", []):
+                file = path.parent / short.get("file", "")
                 if file.is_file():
                     _move(file, target / file.name)
-                    if Path(short.file).is_absolute():
-                        short.file = file.name
-            titles = path.with_name(path.name[:-len(youtube.MANIFEST_SUFFIX)] + youtube.TITLES_SUFFIX)
+                    short["file"] = file.name
+            titles = path.with_name(path.name[:-len(youtube.MANIFEST_SUFFIX)] + "_titles.txt")
             if titles.is_file():
                 _move(titles, target / titles.name)
             target.mkdir(parents=True, exist_ok=True)
-            manifest.path = target / path.name
-            manifest.save()
+            youtube._write_atomic(target / path.name, json.dumps(data, indent=2, ensure_ascii=False))
             path.unlink()
-            if open_list and Path(open_list) == path:
-                moved_list = str(manifest.path)
         except (OSError, ValueError, TypeError, AttributeError) as error:
             problems.append(f"{path}: {error}")
 
@@ -150,10 +153,7 @@ def run(output: Path, log=lambda _line: None) -> list[str]:
         ini.replace(cache / "settings.ini")
         settings = QSettings(str(cache / "settings.ini"), QSettings.Format.IniFormat)
         settings.remove("app/dest")
-        if moved_list:
-            settings.setValue("youtube/manifest", moved_list)
-        else:
-            settings.remove("youtube/manifest")
+        settings.remove("youtube/manifest")
         settings.sync()
 
     try:

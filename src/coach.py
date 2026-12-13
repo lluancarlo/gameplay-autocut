@@ -37,10 +37,10 @@ class Advice:
     game: str = ""               # their game, when the channel has more than one
 
 
-def game_of(video: Video, made: dict[str, dict]) -> str:
-    """The "[GAME]" tag a title starts with, else the game noted at upload, else ""."""
+def game_of(video: Video) -> str:
+    """The "[GAME]" tag a title starts with, else "" (untagged)."""
     tag = re.match(r"\s*\[([^\]]{1,40})\]", video.title)
-    return tag[1].strip().upper() if tag else str((made.get(video.video_id) or {}).get("game") or "").upper()
+    return tag[1].strip().upper() if tag else ""
 
 
 def _notes(group: list[Video], min_engaged: int) -> dict[str, list[str]]:
@@ -91,15 +91,14 @@ def _also(report: Report, groups: list[list[Video]], rules: dict, today: date) -
     return ""
 
 
-def advise(report: Report, made: dict[str, dict] | None = None, today: date | None = None) -> Advice:
-    """`made`: history.load(), for the game of a video whose title does not say it."""
+def advise(report: Report, today: date | None = None) -> Advice:
     rules = config.load("coach")
-    made, today = made or {}, today or date.today()
+    today = today or date.today()
     shorts = [v for v in report.videos if v.short]
     judged = [v for v in shorts if v.views >= rules["min_views"]]
     by_game: dict[str, list[Video]] = {}
     for video in judged:
-        by_game.setdefault(game_of(video, made), []).append(video)
+        by_game.setdefault(game_of(video), []).append(video)
     also = _also(report, list(by_game.values()), rules, today)
 
     def only(case: str, **values) -> Advice:
@@ -130,4 +129,4 @@ def advise(report: Report, made: dict[str, dict] | None = None, today: date | No
         if len(group) >= rules["min_per_game"]:
             notes.update(_notes(group, rules["min_engaged"]))
     return Advice(headline, detail, metric, ranked[:count], ranked[::-1][:count], notes, also, pool,
-                  game if len(by_game) > 1 else "")
+                  (game or "untagged") if len(by_game) > 1 else "")

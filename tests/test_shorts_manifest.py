@@ -1,12 +1,10 @@
-"""Create -> Upload: the `<recording>_shorts.json` ShortsStep._write_titles leaves beside the reels.
+"""Create -> Upload: what ShortsStep._write_titles puts in the video list and in `_titles.txt`.
 
 _write_titles only reads `clips`, `rendered` and `analysis` off the step, so it runs here on a plain
 namespace: no window, no QApplication.
 """
 
-import json
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -40,35 +38,38 @@ CLIPS = [
 ]
 
 
-def test_write_titles_writes_the_manifest_beside_the_reels(tmp_path):
+def _listed():
+    """The video list as written, by file name."""
+    videos = youtube.VideoList.load()
+    return {videos.file(s).name: s for s in videos.shorts}
+
+
+def test_write_titles_lists_the_reels(tmp_path):
     step, out = _step(tmp_path, CLIPS, ["a.mp4", "b.mp4", None, "d.mp4"])
     ShortsStep._write_titles(step)
 
-    assert (out / "stream 2026_titles.txt").is_file()
-    path = out / "stream 2026_shorts.json"
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    assert raw["source"] == str(step.analysis.path) and raw["game"] == "gta6"
+    assert (out / "stream 2026_titles.txt").is_file() and not list(out.glob("*.json"))
 
-    manifest = youtube.Manifest.load(path)
-    # only rendered clips, in recording order; the label stands in for a missing AI title
-    assert [(s.file, s.start, s.end, s.title, s.description) for s in manifest.shorts] == [
-        ("d.mp4", 50.0, 70.0, "crash", ""),                # the game has no description: empty, not the AI's
-        ("b.mp4", 100.0, 118.25, "chase", ""),
-        ("a.mp4", 736.78, 779.5, "Truck flipped", ""),
+    videos = youtube.VideoList.load()
+    assert videos.path == youtube.list_path()
+    # only rendered clips; the label stands in for a missing AI title
+    assert sorted((videos.file(s).name, s.start, s.end, s.title, s.description, s.game) for s in videos.shorts) == [
+        ("a.mp4", 736.78, 779.5, "Truck flipped", "", "gta6"),
+        ("b.mp4", 100.0, 118.25, "chase", "", "gta6"),
+        ("d.mp4", 50.0, 70.0, "crash", "", "gta6"),       # the game has no description: empty, not the AI's
     ]
-    assert all(manifest.file(s).is_file() for s in manifest.shorts)
-    assert not any(s.uploaded or s.publish_at for s in manifest.shorts)
+    assert all(videos.file(s).is_file() for s in videos.shorts)
+    assert not any(s.uploaded or s.publish_at for s in videos.shorts)
 
 
-def test_a_rerender_keeps_tab5_edits_and_uploads_and_only_refreshes_the_cut(tmp_path):
+def test_a_rerender_keeps_edits_and_uploads_and_only_refreshes_the_cut(tmp_path):
     step, out = _step(tmp_path, CLIPS[:2], ["a.mp4", "b.mp4"])
     ShortsStep._write_titles(step)
-    path = youtube.manifest_path(out, step.analysis.path)
 
-    manifest = youtube.Manifest.load(path)
-    first = next(s for s in manifest.shorts if s.file == "a.mp4")
+    videos = youtube.VideoList.load()
+    first = next(s for s in videos.shorts if videos.file(s).name == "a.mp4")
     first.title, first.publish_at, first.video_id = "Edited in Upload", "2026-12-02T18:00", "abc123"
-    manifest.save()
+    videos.save()
 
     # the same reel trimmed in AI Moments and rendered again; a new clip rendered alongside it
     trimmed = (740.0, 779.5, 750.0, "destruction", {"title": "Truck flipped"})
@@ -77,21 +78,23 @@ def test_a_rerender_keeps_tab5_edits_and_uploads_and_only_refreshes_the_cut(tmp_
     (out / "d.mp4").write_bytes(b"\0")
     ShortsStep._write_titles(step)
 
-    shorts = {s.file: s for s in youtube.Manifest.load(path).shorts}
-    assert list(shorts) == ["d.mp4", "b.mp4", "a.mp4"]          # b was not rendered now and stays
+    shorts = _listed()
+    assert sorted(shorts) == ["a.mp4", "b.mp4", "d.mp4"]          # b was not rendered now and stays
     a = shorts["a.mp4"]
     assert (a.title, a.publish_at, a.video_id, a.start) == ("Edited in Upload", "2026-12-02T18:00", "abc123", 740.0)
 
 
-def test_an_unreadable_manifest_is_replaced_rather_than_losing_the_render(tmp_path):
+def test_an_unreadable_list_is_kept_as_bad_rather_than_losing_the_render(tmp_path):
     step, out = _step(tmp_path, CLIPS[:1], ["a.mp4"])
-    path = youtube.manifest_path(out, step.analysis.path)
+    path = youtube.list_path()
+    path.parent.mkdir(parents=True)
     path.write_text("{ not json", encoding="utf-8")
     ShortsStep._write_titles(step)
-    assert [s.file for s in youtube.Manifest.load(path).shorts] == ["a.mp4"]
+    assert list(_listed()) == ["a.mp4"]
+    assert path.with_name(path.name + ".bad").read_text(encoding="utf-8") == "{ not json"
 
 
-def test_a_manifest_problem_never_spoils_the_render(tmp_path, monkeypatch):
+def test_a_list_problem_never_spoils_the_render(tmp_path, monkeypatch):
     def fail(*_args, **_kwargs):
         raise OSError("disk full")
 
@@ -107,26 +110,16 @@ def test_nothing_is_written_without_an_analysis_or_a_reel(tmp_path):
     step, out = _step(tmp_path, CLIPS, ["a.mp4"])
     step.analysis = None
     ShortsStep._write_titles(step)
-    assert not list(out.glob("*.json")) and not list(out.glob("*.txt"))
+    assert not youtube.list_path().exists() and not list(out.glob("*.txt"))
 
 
-def test_record_render_called_directly_and_the_old_titles_txt_opens_as_a_manifest(tmp_path):
+def test_record_render_keeps_one_entry_a_file(tmp_path):
     reel = tmp_path / "clip1.mp4"
     reel.write_bytes(b"\0")
-    source = Path("D:/rec/session.mkv")
-    path = youtube.record_render(tmp_path, source, "gta6", [(reel, 12.345, 30.0, "Title", "Desc")])
-    assert path == tmp_path / "session_shorts.json"
-    short, = youtube.Manifest.load(path).shorts
-    assert (short.file, short.start, short.end, short.title) == ("clip1.mp4", 12.35, 30.0, "Title")
-
-    # a recording rendered before manifests: its _titles.txt opens, a manifest beside it wins
-    old = tmp_path / "older_titles.txt"
-    old.write_text("x.mp4\n  Title: Old one\n  Description: From before\n\n", encoding="utf-8")
-    loaded = youtube.Manifest.load(old)
-    assert loaded.path.name == "older_shorts.json"
-    assert [(s.file, s.title, s.description) for s in loaded.shorts] == [("x.mp4", "Old one", "From before")]
-    (tmp_path / "session_titles.txt").write_text("other.mp4\n", encoding="utf-8")
-    assert [s.file for s in youtube.Manifest.load(tmp_path / "session_titles.txt").shorts] == ["clip1.mp4"]
+    youtube.record_render("gta6", [(reel, 12.345, 30.0, "Title", "Desc")])
+    youtube.record_render("gta6", [(reel, 13.0, 31.0, "AI again", "new")])
+    short, = youtube.VideoList.load().shorts
+    assert (short.start, short.end, short.title, short.description) == (13.0, 31.0, "Title", "Desc")
 
 
 def test_a_title_typed_in_tab4_is_the_upload_title(tmp_path):
@@ -137,14 +130,13 @@ def test_a_title_typed_in_tab4_is_the_upload_title(tmp_path):
     edits = {reel_elements.key(*CLIPS[0][:2]): reel_elements.ReelEdits(title="My own title")}
     assert upload_title(CLIPS[0], edits) == "My own title"
     ShortsStep._write_titles(step, edits)
-    path = youtube.manifest_path(out, step.analysis.path)
-    titles = {s.file: s.title for s in youtube.Manifest.load(path).shorts}
+    titles = {name: s.title for name, s in _listed().items()}
     assert titles["a.mp4"] == "My own title" and titles["b.mp4"] == "chase"
     assert "Title: My own title" in (out / "stream 2026_titles.txt").read_text(encoding="utf-8")
 
     edits[reel_elements.key(*CLIPS[0][:2])].title = "Typed again"      # a later render takes the newer word
     ShortsStep._write_titles(step, edits)
-    assert {s.file: s.title for s in youtube.Manifest.load(path).shorts}["a.mp4"] == "Typed again"
+    assert _listed()["a.mp4"].title == "Typed again"
 
 
 def test_without_a_typed_title_the_ai_title_or_label_is_used(tmp_path):

@@ -1,5 +1,5 @@
 {
-  "_note": "The coach of tab 6 (src/coach.py): its cut-offs and texts. The cut-offs are this app's rules of thumb, not YouTube's numbers. {value}, {count}, {needed}, {min_views}, {change}, {days}, {title}, {times} are filled in.",
+  "_note": "The coach of Channel > Report (src/coach.py): its cut-offs and texts. The cut-offs are this app's rules of thumb, not YouTube's numbers. {value}, {count}, {needed}, {min_views}, {change}, {days}, {title}, {times} are filled in.",
 
   "min_views": 30,
   "min_shorts": 5,
@@ -24,7 +24,7 @@
   "healthy": {"headline": "Doing well: try one new thing",
               "tip": "Your numbers clear every line. Change one thing in the next 5 uploads (length, opening or kind of moment) and compare."},
   "first_shorts": {"headline": "Post your first Shorts",
-                   "tip": "Make reels from a recording and upload them in tab 5. The coach starts once they have views."},
+                   "tip": "Make reels from a recording and upload them in Upload. The coach starts once they have views."},
   "no_views": {"headline": "Nothing to measure in this period",
                "tip": "No video had views in these days. Try a longer period, or come back a few days after posting."},
   "long_only": {"headline": "The coach covers Shorts only",

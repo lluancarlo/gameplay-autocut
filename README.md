@@ -55,16 +55,17 @@ The window has two sections. **Creation** takes a recording to finished reels, s
    in the same player ("Rendered reel"). The reel is the cut you set in
    step 2 (AI Moments), with menus (pause, map) taken out. The
    sound is levelled for the platforms, and the game ducks under your mic when the mic has its own
-   audio track. A `_titles.txt` and a
-   `_shorts.json` are written next to them: titles and descriptions, ready to paste or to upload.
+   audio track. A `_titles.txt` is written
+   next to them, with titles and descriptions ready to paste, and the reels join the list in Upload.
 
 ### Channel
 
-- **Report**: always open. Press **Refresh** to see your videos' numbers for the last
-  7, 28 or 90 days, sort them, and export a CSV (see [Channel reports](#channel-reports)).
-- **Upload**: opens once reels are generated. It plays the reel exactly as it will be sent;
-  each reel's title, description, day and hour are edited in one box (Save / Discard), and
-  the reels are uploaded to your channel, one a day by default
+- **Report**: always open. Press **Refresh** to see the numbers of every video on your channel
+  for the last 7, 28 or 90 days or all time, see where viewers leave each one, and export a CSV
+  (see [Channel reports](#channel-reports)).
+- **Upload**: one list of the reels still to upload and every video on your channel. It plays a
+  reel exactly as it will be sent; its title, description, day and hour are edited in one box
+  (Save / Discard), and the ticked reels are uploaded to your channel, one a day by default
   (see [Upload to YouTube](#upload-to-youtube)). When **Generate** finishes, the app goes there by itself.
 
 **Settings** (the gear at the bottom left, or Ctrl+,) holds what you set once: the language (Auto-Detect, English, Italian or
@@ -94,10 +95,19 @@ recording. A recording that is renamed or moved is still recognized.
 
 ## Upload to YouTube
 
-Create also writes a `<recording>_shorts.json` next to the reels. Upload opens it, lets
-you edit titles, descriptions and dates, and uploads the shorts to your own channel,
-scheduled one a day. Apart from downloading its models, the app goes online only for YouTube:
-when you press Connect, Upload or Refresh, and to check your sign-in when you open Upload.
+Upload keeps one list for you (`cache\channel\uploads.json`), so there is no file to open:
+
+Everything is in one list, the most recent day first:
+
+- **Reels you have not uploaded.** Their Status is empty, or says what stands in the way. Untick
+  one to leave it for later, or **Remove from list** (the video file is kept).
+- **The videos of your channel**, also those posted from your phone or Studio: **Scheduled**,
+  **Public**, **Unlisted**, **Private** or **Removed**. One with no file on this PC shows its
+  thumbnail and **Watch on YouTube**, which opens it in your browser.
+
+The channel is read when you connect, when you first open Upload and when you press **Refresh**.
+Apart from downloading its models, the app goes online only for YouTube: when you connect, and on
+the Channel pages.
 
 **One-time setup.** The app talks to YouTube through your own free Google Cloud
 project, so nothing goes through anyone else's servers:
@@ -128,7 +138,7 @@ Both files are kept in `cache\account\`. Never share or commit them.
   `$PREFIX $TITLE $TAGS`: the prefix (`GTA6`, `WARDOGS`), the title typed in Upload (in capitals
   unless you turn that off), then as many
   hashtags from the tags as fit in 100 characters. Upload shows the result under the title, and uses
-  the settings of the game the reels were made from.
+  the settings of the game each reel was made from.
 - The **description** there is what every reel of that game starts with in Upload (empty: it starts
   empty). It applies to reels generated afterwards.
 - The starting tags and prefixes, category, publish time and the made-for-kids and altered-content
@@ -136,25 +146,30 @@ Both files are kept in `cache\account\`. Never share or commit them.
 
 ## Channel reports
 
-The last numbers read stay on screen the next time you open the app. You get totals and a per-video table (up to the 200 most viewed), with **Shorts only** as a filter.
+The last numbers read stay on screen the next time you open the app. You get totals and a table of
+every video on your channel, filtered by **All videos**, **Shorts** or **Long videos**.
 The ★ columns are the ones worth improving: how many stayed, average percentage viewed,
 likes and subscribers per 1,000 engaged views. "Stayed" is engaged views ÷ views, a rough
 stand-in for Studio's "Stayed to watch", which the API does not provide. YouTube's numbers
 run 2–3 days behind.
 
+Select a video to see its **retention**: the share still watching at each moment (over 100% means
+replays), how that compares with videos of similar length, and the biggest drop. Click the chart to
+open YouTube at that second. YouTube may give no curve for a video with few views.
+
 The **coach** panel names one thing to work on, shows the Shorts that do it best and worst,
 and the table's Coach column flags weak or strong openings, replays and liked-but-unseen
 videos, each compared with your own typical Short of the same game (a `[GAME]` tag at the
-start of a title, else the game noted at upload). It needs 5 Shorts with 30 views or more. A second line points out a gap
-in posting, falling or rising reach, or a video worth a follow-up. Its cut-offs and texts
-are in `config/coach.json` (in the built app, `_internal\config\coach.json`).
-Under it, the app's own local AI (the clip review model, offline) adds a suggestion: it
-first describes the opening frames of your best and weakest reels without knowing how they
-did, then says what differs and what to try. It uses 3 frames of the reel's file when it is
-still on the PC, else the first-frame picture YouTube serves for the video. It can be wrong.
-The app also notes how each reel it uploads was made (length, teaser, subtitles, title,
-framing, kind of moment) in `cache\channel\history.json`. If Refresh says the sign-in does not
-include reports, press **Reconnect** in Settings.
+start of a title; titles without one are compared together). It needs 5 Shorts with 30 views or
+more. A second line points out a gap in posting, falling or rising reach, or a video worth a
+follow-up. Its cut-offs and texts are in `config/coach.json` (in the built app,
+`_internal\config\coach.json`).
+
+Under it, the app's own local AI (the clip review model, offline) says what differs between your
+best and weakest Shorts and proposes one experiment. It reads only what YouTube publishes about
+them (title, length, publish time, numbers, retention); it does not watch the videos, so it can
+say where people leave but not what was on screen. It can be wrong. If Refresh says the sign-in
+does not include reports, press **Reconnect** in Settings.
 
 ## Run from source
 
@@ -193,7 +208,7 @@ app's folder and nothing is left behind.
 | CED (sherpa-onnx) | sounds: gunfire, engines, sirens, crashes, shouts |
 | SigLIP 2 (ONNX Runtime, DirectML) | what the picture shows; menus, maps and pause screens |
 | RapidOCR | text on screen ("A polícia está procurando você", subtitles…) |
-| Qwen3-VL-4B (llama.cpp) | the AI review of the best moments, and the coach's suggestion |
+| Qwen3-VL-4B (llama.cpp) | the AI review of the best moments, and the wording of the coach's suggestion |
 | PySide6, QtAwesome | the window and its icons |
 | google-auth-oauthlib | signing in to YouTube and uploading |
 

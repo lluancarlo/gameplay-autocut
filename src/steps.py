@@ -1730,7 +1730,6 @@ class ShortsStep(Step):
         self._rendering: list[int] = []                         # rows the running render makes
         self._every = False                                    # it was started by "Generate"
         self._finished: tuple | None = None                    # what the last finished render was made of and wrote
-        self._how: dict[tuple, dict] = {}                      # how each of them is made (history.made)
         self.render_count = 0                                   # renders finished in this session (Upload shows the latest)
         self.render_runner = JobRunner(self)
         self.render_runner.message.connect(self._message)
@@ -1867,19 +1866,16 @@ class ShortsStep(Step):
             self.player.clear("No reels selected (Select)")
 
     def _restore_rendered(self) -> None:
-        """Reels made in an earlier session, from the recording's _shorts.json."""
-        path = youtube.manifest_path(self._dest(), self.analysis.path)
-        if not path.is_file():
-            return
-        try:
-            manifest = youtube.Manifest.load(path)
-        except (OSError, ValueError, TypeError, AttributeError):
-            return
+        """Reels made in an earlier session, from the video list."""
+        videos = youtube.VideoList.load()
+        dest = self._dest().resolve()
         for start, end, *_rest in self.clips:
-            for short in manifest.shorts:
+            for short in videos.shorts:
+                file = videos.file(short)
                 if (short.start is not None and short.end is not None and abs(short.start - start) < 0.011
-                        and abs(short.end - end) < 0.011 and manifest.file(short).is_file()):
-                    self.rendered.setdefault((start, end), manifest.file(short))
+                        and abs(short.end - end) < 0.011 and file is not None and file.is_file()
+                        and file.resolve().parent == dest):
+                    self.rendered.setdefault((start, end), file)
 
     def _kept(self, start: float, end: float) -> float:
         menus = self.analysis.menus if self.analysis is not None else None
@@ -2036,11 +2032,6 @@ class ShortsStep(Step):
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
         self._rendering, self._every = rows, every
-        from . import history          # noted now: the settings may change before the render ends
-
-        self._how = {self._cut(r): history.made(self._item(r), self.clips[r][3], self.clips[r][4] or {},
-                                                edits.get(reel_elements.key(*self._cut(r))), mode, settings.zoom)
-                     for r in rows}
         self._set_mode("rendering")
 
         def job(log, progress):
@@ -2063,8 +2054,7 @@ class ShortsStep(Step):
         for row, path in zip(self._rendering, written):
             self.rendered[self._cut(row)] = path
             self._label_row(row)
-        done = {self._cut(r) for r in self._rendering[:len(written)]}
-        self._write_titles(self.panel.edits, {cut: how for cut, how in self._how.items() if cut in done})
+        self._write_titles(self.panel.edits)
         learned = self._record_picks(self._rendering[:len(written)])
         self.bar.setValue(self.bar.maximum())
         self.status.setText(f"✅ {len(written)} reel{'s' if len(written) != 1 else ''} saved")
@@ -2092,7 +2082,7 @@ class ShortsStep(Step):
         except Exception:  # noqa: BLE001 -- a labelling problem must never spoil a finished render
             return None
 
-    def _write_titles(self, edits: dict | None = None, how: dict | None = None) -> None:
+    def _write_titles(self, edits: dict | None = None) -> None:
         """Titles and descriptions beside the shorts, ready to paste when posting: every reel rendered."""
         edits = edits or {}
         made = [(self.rendered[c[:2]], c[4] or {}, upload_title(c, edits) if (c[4] or {}).get("title") or _typed_title(c, edits) else "")
@@ -2113,15 +2103,14 @@ class ShortsStep(Step):
             target.write_text("\n".join(lines), encoding="utf-8")
         except OSError:
             pass
-        # The same, as the manifest Upload posts from.
+        # The same, into the list Upload posts from.
         from . import youtube
 
         rendered = [(self.rendered[c[:2]], c[0], c[1], upload_title(c, edits), start_description(getattr(self, "prefs", None), self.analysis.game))
                     for c in self.clips if c[:2] in self.rendered]
         typed = {self.rendered[c[:2]].name for c in self.clips if c[:2] in self.rendered and _typed_title(c, edits)}
-        try:   # in the folder of the latest render: the one manifest() hands Upload
-            youtube.record_render(made[-1][0].parent, self.analysis.path, self.analysis.game, rendered, retitled=typed,
-                                  how={self.rendered[cut].name: made for cut, made in (how or {}).items()})
+        try:
+            youtube.record_render(self.analysis.game, rendered, retitled=typed)
         except OSError:
             pass
 
@@ -2131,15 +2120,6 @@ class ShortsStep(Step):
         if cut is not None and cut in self.rendered:
             return self.rendered[cut]
         return list(self.rendered.values())[-1] if self.rendered else None
-
-    def manifest(self) -> Path | None:
-        """The _shorts.json of the recording rendered in this session, for Upload to open."""
-        from . import youtube
-
-        if self.analysis is None or not self.rendered:
-            return None
-        path = youtube.manifest_path(list(self.rendered.values())[-1].parent, self.analysis.path)
-        return path if path.is_file() else None
 
     def _render_failed(self, error: str) -> None:
         QMessageBox.critical(self, APP_NAME, f"The shorts could not be made:\n{error}")

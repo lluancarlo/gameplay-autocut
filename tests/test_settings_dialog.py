@@ -24,14 +24,13 @@ def test_gear_menu_and_settings_take_over_the_pages_widgets(app):
                        window.upload_tab.client_button, window.upload_tab.connect_button,
                        window.upload_tab.signout_button, dialog.posts):
             assert dialog.isAncestorOf(widget)
-        window.upload_tab.manifest = None                       # no list open: the game picked in Analyze
         dialog.posts.show_game(window.prefs.get("app/game"))
         game = dialog.posts.game()
         before = window.prefs.post_settings(game)
         dialog.posts.prefix_edit.setText("[TEST]")
         dialog.posts.upper_check.setChecked(False)
         dialog.posts.tags_edit.setText("a")
-        defaults = window.upload_tab.defaults
+        defaults = window.upload_tab.defaults_for(None)     # no short picked: the game picked in Analyze
         assert (defaults.title_prefix, defaults.title_uppercase, defaults.tags) == ("[TEST]", False, ["a"])
     finally:
         window.prefs.values.update({f"youtube/{game}/{field}": value for field, value in before.items()})

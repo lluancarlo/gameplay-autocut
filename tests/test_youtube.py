@@ -1,4 +1,4 @@
-"""src/youtube.py: the shorts manifest, the schedule, the video resource and the resumable upload.
+"""src/youtube.py: the schedule, the video resource and the resumable upload.
 
 The upload runs against a fake AuthorizedSession that plays YouTube's side of the protocol: no network.
 """
@@ -10,104 +10,9 @@ import pytest
 
 from src import youtube
 from src.video_io import Cancelled
-from src.youtube import Defaults, Manifest, Short
+from src.youtube import Defaults, Short
 
 TAGS = ["gta6", "gtavi", "gta", "grandtheftauto", "grandtheftauto6", "ps5", "gameplay", "moments"]
-
-
-# --------------------------------------------------------------------------- manifest
-
-
-def test_manifest_round_trip_keeps_every_field_and_drops_empty_ones(tmp_path):
-    path = tmp_path / "rec_shorts.json"
-    shorts = [Short("a.mp4", "Truck flipped 😱", "Full send.", 1.5, 20.0, "2026-12-05T18:00",
-                    "abc123", "2026-12-01T10:00", "2026-12-05T21:00:00Z"),
-              Short("b.mp4")]
-    Manifest(path, source="D:/rec.mkv", game="gta6", shorts=shorts).save()
-
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    assert raw["shorts"][1] == {"file": "b.mp4"} and "😱" in path.read_text(encoding="utf-8")
-    loaded = Manifest.load(path)
-    assert (loaded.source, loaded.game, loaded.shorts) == ("D:/rec.mkv", "gta6", shorts)
-    assert loaded.shorts[0].uploaded and not loaded.shorts[1].uploaded
-    assert loaded.shorts[0].when() == datetime(2026, 12, 5, 18, 0) and loaded.shorts[1].when() is None
-    assert not path.with_suffix(".tmp").exists()
-
-
-def test_unknown_keys_and_null_texts_are_tolerated(tmp_path):
-    path = tmp_path / "rec_shorts.json"
-    path.write_text(json.dumps({"shorts": [{"file": "a.mp4", "title": None, "future_key": 1,
-                                            "publish_at": "not a date"}]}), encoding="utf-8")
-    short = Manifest.load(path).shorts[0]
-    assert (short.title, short.description, short.when()) == ("", "", None)
-
-
-TITLES = """rec_01.mp4
-    Title: Fugi da polícia
-    Description: Uma perseguição.
-
-rec_02.mp4
-    Title: Sem descrição
-rec 03.mp4
-"""
-
-
-def test_read_titles_parses_names_and_indented_fields(tmp_path):
-    path = tmp_path / "rec_titles.txt"
-    path.write_text(TITLES, encoding="utf-8")
-    assert youtube.read_titles(path) == [Short("rec_01.mp4", "Fugi da polícia", "Uma perseguição."),
-                                         Short("rec_02.mp4", "Sem descrição"), Short("rec 03.mp4")]
-
-
-def test_a_titles_file_opens_as_the_manifest_beside_it(tmp_path):
-    titles = tmp_path / "rec_titles.txt"
-    titles.write_text(TITLES, encoding="utf-8")
-    manifest = Manifest.load(titles)
-    assert manifest.path == tmp_path / "rec_shorts.json" and len(manifest.shorts) == 3
-    assert not manifest.path.exists()             # written only when saved
-    manifest.shorts[0].video_id = "xyz"
-    manifest.save()
-    # once a manifest exists, the old text file opens it instead
-    assert Manifest.load(titles).shorts[0].video_id == "xyz"
-
-
-def test_relink_keeps_a_name_in_the_folder_and_a_full_path_outside(tmp_path):
-    manifest = Manifest(tmp_path / "rec_shorts.json", shorts=[Short("old.mp4")])
-    short = manifest.shorts[0]
-    manifest.relink(short, tmp_path / "renamed.mp4")
-    assert short.file == "renamed.mp4" and manifest.file(short) == tmp_path / "renamed.mp4"
-    elsewhere = tmp_path / "moved" / "x.mp4"
-    manifest.relink(short, elsewhere)
-    assert short.file == str(elsewhere) and manifest.file(short) == elsewhere
-
-
-def test_record_render_merges_with_what_the_user_edited(tmp_path):
-    source = tmp_path / "stream 2026.mkv"
-    path = youtube.record_render(tmp_path, source, "gta6", [
-        (tmp_path / "b.mp4", 300.123, 320.0, "B", "b desc"),
-        (tmp_path / "a.mp4", 100.0, 130.0, "A", "a desc")])
-    assert path == youtube.manifest_path(tmp_path, source) == tmp_path / "stream 2026_shorts.json"
-    manifest = Manifest.load(path)
-    assert [s.file for s in manifest.shorts] == ["a.mp4", "b.mp4"]            # recording order
-
-    manifest.shorts[1].title, manifest.shorts[1].video_id = "Edited", "vid1"
-    manifest.save()
-    youtube.record_render(tmp_path, source, "gta6", [
-        (tmp_path / "b.mp4", 299.0, 321.0, "AI again", "new desc"),
-        (tmp_path / "c.mp4", 50.0, 60.0, "C", "")])
-    shorts = Manifest.load(path).shorts
-    assert [s.file for s in shorts] == ["c.mp4", "a.mp4", "b.mp4"]
-    b = shorts[2]
-    assert (b.title, b.description, b.video_id, b.start, b.end) == ("Edited", "b desc", "vid1", 299.0, 321.0)
-    assert Manifest.load(path).source == str(source)
-
-
-def test_record_render_starts_again_over_an_unreadable_manifest(tmp_path):
-    source = tmp_path / "rec.mkv"
-    youtube.manifest_path(tmp_path, source).write_text("{broken", encoding="utf-8")
-    path = youtube.record_render(tmp_path, source, "gta6", [(tmp_path / "a.mp4", 1, 2, "A", "")])
-    assert [s.title for s in Manifest.load(path).shorts] == ["A"]
-    assert (tmp_path / (path.name + ".bad")).is_file()
 
 
 # --------------------------------------------------------------------------- schedule and checks
@@ -399,45 +304,6 @@ def test_a_sign_in_lost_mid_upload_is_not_connected(fake):
 
 
 # --------------------------------------------------------------------------- review fixes
-
-
-def test_save_keeps_shorts_another_writer_added_and_uploads_recorded_on_disk(tmp_path):
-    path = tmp_path / "rec_shorts.json"
-    Manifest(path, shorts=[Short(file="a.mp4", title="A", start=1), Short(file="b.mp4", title="B", start=2)]).save()
-    mine = Manifest.load(path)                              # Upload holds this copy...
-    youtube.record_render(tmp_path, tmp_path / "rec.mkv", "gta6",
-                          [(tmp_path / "c.mp4", 9, 10, "C", "")])   # ...while Create adds c
-    theirs = Manifest.load(path)
-    theirs.shorts[0].video_id = "vidA"                      # and an upload lands on disk
-    theirs.save()
-    mine.shorts[1].title = "B edited"
-    added = mine.save()
-    assert [s.file for s in added] == ["c.mp4"]
-    on_disk = Manifest.load(path).shorts
-    assert [(s.file, s.title, s.video_id) for s in on_disk] == [
-        ("a.mp4", "A", "vidA"), ("b.mp4", "B edited", None), ("c.mp4", "C", None)]
-
-
-def test_an_unreadable_manifest_is_kept_as_bad_not_overwritten(tmp_path):
-    source = tmp_path / "rec.mkv"
-    path = youtube.manifest_path(tmp_path, source)
-    path.write_text('{"shorts": [{"file": "a.mp4", "video_id": "posted"}', encoding="utf-8")
-    youtube.record_render(tmp_path, source, "gta6", [(tmp_path / "b.mp4", 1, 2, "B", "")])
-    assert (tmp_path / (path.name + ".bad")).read_text(encoding="utf-8").startswith('{"shorts"')
-    assert [s.file for s in Manifest.load(path).shorts] == ["b.mp4"]
-
-
-def test_a_renamed_short_is_not_listed_again_when_its_clip_is_rendered_again(tmp_path):
-    source = tmp_path / "rec.mkv"
-    path = youtube.record_render(tmp_path, source, "gta6", [(tmp_path / "rec_00m10s.mp4", 10, 20, "A", "")])
-    manifest = Manifest.load(path)
-    manifest.relink(manifest.shorts[0], tmp_path / "Epic Escape.mp4")
-    manifest.shorts[0].video_id = "vidA"
-    manifest.save()
-    youtube.record_render(tmp_path, source, "gta6", [(tmp_path / "rec_00m10s.mp4", 10, 21, "A", "")])
-    shorts = Manifest.load(path).shorts
-    assert [(s.file, s.key, s.video_id, s.end) for s in shorts] == [
-        ("Epic Escape.mp4", "rec_00m10s.mp4", "vidA", 21)]
 
 
 def test_a_cancel_after_the_last_byte_still_returns_the_video_youtube_made(fake):
