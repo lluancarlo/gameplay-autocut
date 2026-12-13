@@ -1,4 +1,4 @@
-"""The coach's saved reports, one per period and game: no Qt here (coach_card.py shows them).
+"""The coach's saved reports, one per period, game and number of videos: no Qt here (coach_card.py shows them).
 
 `run` is what Analyze does: coach.py picks the videos and works out the scores, their retention is
 read, the local AI (ai_coach.py) adds its two sentences, and the whole is kept in cache/channel/.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, replace
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
@@ -37,6 +37,8 @@ class Analysis:
     compared: int = 0                # videos sent to the AI
     curves: int = 0                  # of them, with a retention curve
     since: dict | None = None        # {"date", "metric", "then", "now"}: against the report before
+    fetched: str = ""                # Report.fetched of the data it was made from
+    analyzed_at: str = ""            # local "YYYY-MM-DDTHH:MM"
 
 
 def _file() -> Path:
@@ -44,7 +46,7 @@ def _file() -> Path:
 
 
 def _load_all() -> dict:
-    """The saved reports by "days game"; {} from a missing, damaged or older file."""
+    """The saved reports by "days count game"; {} from a missing, damaged or older file."""
     try:
         reports = json.loads(_file().read_text(encoding="utf-8"))["reports"]
     except (OSError, ValueError, KeyError, TypeError):
@@ -52,10 +54,14 @@ def _load_all() -> dict:
     return reports if isinstance(reports, dict) else {}
 
 
-def load(days: int, game: str) -> Analysis | None:
-    """The report saved for this period and game, or None."""
+def _key(days: int, game: str, count: int) -> str:
+    return f"{days} {count} {game}"
+
+
+def load(days: int, game: str, count: int) -> Analysis | None:
+    """The report saved for this period, game and number of videos, or None."""
     try:
-        raw = _load_all()[f"{days} {game}"]
+        raw = _load_all()[_key(days, game, count)]
         return Analysis(**{**raw, "scores": [coach.Score(**s) for s in raw["scores"]]})
     except (KeyError, TypeError):
         return None
@@ -63,7 +69,7 @@ def load(days: int, game: str) -> Analysis | None:
 
 def _save(analysis: Analysis) -> None:
     reports = _load_all()
-    reports[f"{analysis.days} {analysis.game}"] = asdict(analysis)
+    reports[_key(analysis.days, analysis.game, analysis.requested)] = asdict(analysis)
     _file().parent.mkdir(parents=True, exist_ok=True)
     youtube._write_atomic(_file(), json.dumps({"reports": reports}, ensure_ascii=False, indent=1))
 
@@ -102,17 +108,17 @@ def _curves(report: Report, videos: list[Video], get, cancel: video_io.Canceller
 def run(report: Report, game: str, count: int, get, cancel: video_io.Canceller,
         log: Callable[[str], None] = lambda _m: None, today: date | None = None) -> Analysis:
     """Analyze and save. `get`: youtube.api_get, or None when not signed in. With the same videos and
-    scores as the saved report, that one is returned and the model is not started."""
+    scores as the saved report, its sentences are kept and the model is not started."""
     today = today or date.today()
+    now = datetime.now().isoformat(timespec="minutes")
     selection = coach.select(report, game, count)
     ids = [v.video_id for v in selection.videos]
-    old = load(selection.days, game)
+    old = load(selection.days, game, count)
     same = (old is not None and bool(old.metric) and old.videos == ids
             and [s.value for s in old.scores] == [s.value for s in selection.scores])
     if same and not old.problem:
-        if old.requested != count:
-            old = replace(old, requested=count)
-            _save(old)
+        old = replace(old, fetched=report.fetched, analyzed_at=now)
+        _save(old)
         return old
 
     before = None if same else old
@@ -121,7 +127,7 @@ def run(report: Report, game: str, count: int, get, cancel: video_io.Canceller,
         [v.video_id for v in selection.best], [v.video_id for v in selection.weakest],
         selection.videos[-1].published if ids else "", selection.videos[0].published if ids else "",
         selection.metric, selection.headline, selection.tip, selection.scores,
-        since=old.since if same else _moved(before, selection.scores))
+        since=old.since if same else _moved(before, selection.scores), fetched=report.fetched, analyzed_at=now)
 
     if selection.metric:
         compared = selection.best + selection.weakest

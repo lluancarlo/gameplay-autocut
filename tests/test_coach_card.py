@@ -71,7 +71,8 @@ def _parts(tab):
 
 def test_nothing_runs_until_analyze_is_pressed(tab):
     card = tab.card
-    assert [card.game.itemText(i) for i in range(card.game.count())] == ["GTA", "Untagged"]
+    assert [tab.game_combo.itemText(i) for i in range(tab.game_combo.count())] == ["All games", "GTA", "Untagged"]
+    assert tab.game_combo.currentData() == coach.ALL
     assert card.count.value() == coach.COUNT_DEFAULT and card.button.text() == "Analyze"
     assert not tab.ai_runner.busy() and card.content.isHidden() and "Press Analyze" in card.message.text()
     assert _parts(tab) == {} and tab.legend.isHidden()
@@ -114,14 +115,15 @@ def test_each_count_game_and_period_shows_its_own(tab):
     _finish(tab)
     shown = _parts(tab)
     card.count.setValue(6)
-    assert card.content.isHidden() and "made with 10 videos" in card.message.text() and _parts(tab) == {}
+    assert card.content.isHidden() and "last 6 videos" in card.message.text() and _parts(tab) == {}
     card.count.setValue(10)
     assert _parts(tab) == shown
-    card.game.setCurrentIndex(1)
-    assert card.content.isHidden() and _parts(tab) == {} and tab.prefs.get("youtube/coach_game") == ""
-    card.game.setCurrentIndex(0)
+    tab.game_combo.setCurrentIndex(2)                                   # Untagged
+    assert card.content.isHidden() and _parts(tab) == {} and tab.prefs.get("youtube/report_game") == ""
+    assert tab.table.rowCount() == 3 and "Untagged" in tab.period_label.text()
+    tab.game_combo.setCurrentIndex(0)
     tab.show_report(_report(7))
-    assert card.content.isHidden() and _parts(tab) == {} and tab.period_label.text() == "Channel · last 7 days"
+    assert card.content.isHidden() and _parts(tab) == {} and tab.period_label.text() == "Shorts · last 7 days"
     tab.show_report(_report())
     assert _parts(tab) == shown and not tab.ai_runner.busy()
 
@@ -130,8 +132,8 @@ def test_a_job_ending_after_the_period_changed_only_saves(tab):
     tab.card.button.click()
     tab.show_report(_report(0))
     _finish(tab)
-    assert tab.card.content.isHidden() and _parts(tab) == {} and analysis.load(28, "GTA") is not None
-    assert tab.period_label.text() == "Channel · all time"
+    assert tab.card.content.isHidden() and _parts(tab) == {} and analysis.load(28, coach.ALL, 10) is not None
+    assert tab.period_label.text() == "Shorts · all time"
     tab.show_report(_report())
     assert not tab.card.content.isHidden() and _parts(tab)
 
@@ -144,11 +146,50 @@ def test_shorts_only_is_said_once_and_the_selectors_are_remembered(tab):
     said = " ".join(label.text() for label in tab.card.findChildren(widgets.QLabel))
     assert said.count("Shorts only") == 1
     tab.card.count.setValue(12)
-    tab.card.game.setCurrentIndex(1)
+    tab.game_combo.setCurrentIndex(2)
     tab.prefs.save()
-    prefs = steps.Prefs()
-    from src.coach_card import CoachCard
+    from src.channel_tab import ChannelTab
 
-    card = CoachCard(prefs)
-    card.set_report(_report())
-    assert (card.count.value(), card.game.currentData()) == (12, "")
+    again = ChannelTab(steps.Prefs())
+    again.show_report(_report())
+    assert (again.card.count.value(), again.game_combo.currentData()) == (12, "")
+
+
+def test_a_refresh_clears_the_analysis_and_the_type_filter_hides_it(tab):
+    card = tab.card
+    card.button.click()
+    _finish(tab)
+    assert "Last analyzed at" in card.analyzed.text() and _parts(tab)
+    tab.kind_combo.setCurrentIndex(0)                                   # All videos: no coach
+    assert card.content.isHidden() and "Pick Shorts" in card.message.text() and not card.button.isEnabled()
+    assert _parts(tab) == {}
+    tab.kind_combo.setCurrentIndex(1)
+    assert _parts(tab)                                                  # back: the same analysis
+    fresh = _report()
+    fresh.fetched = "2026-12-13T22:40"                                  # new data from a Refresh
+    tab.show_report(fresh)
+    assert card.content.isHidden() and _parts(tab) == {} and "before the last Refresh" in card.message.text()
+    assert "data from 13 Dec 22:40" in tab.period_label.text()
+
+
+def test_each_period_shows_what_was_read_of_it_without_reading(tab, monkeypatch):
+    seven = _report(7)
+    seven.fetched = "2026-12-13T10:00"
+    channel.save_report(seven)
+    channel.save_report(_report())
+    monkeypatch.setattr(tab, "refresh", lambda: pytest.fail("the period must not read YouTube"))
+    tab.days_combo.setCurrentIndex(tab.days_combo.findData(7))
+    assert tab.report == seven and tab.prefs.get("youtube/report_days") == 7
+    tab.days_combo.setCurrentIndex(tab.days_combo.findData(90))
+    assert tab.report is None and "Press Refresh" in tab.status.text() and "Refresh" in tab.card.message.text()
+
+
+def test_one_game_filters_the_table_the_tiles_and_the_coach(tab):
+    tab.game_combo.setCurrentIndex(1)                                   # GTA
+    assert tab.table.rowCount() == 8 and tab.figures[0].text() == "800"     # its 8 videos, added up
+    tab.card.count.setValue(5)
+    tab.card.button.click()
+    _finish(tab)
+    assert sorted(_parts(tab)) == [f"GTA{n}" for n in range(4, 9)] and tab.card.analysis.game == "GTA"
+    tab.game_combo.setCurrentIndex(0)
+    assert tab.table.rowCount() == 11 and tab.figures[0].text() == "1,100" and _parts(tab) == {}

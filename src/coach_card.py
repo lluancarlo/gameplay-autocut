@@ -5,20 +5,22 @@ The work is in coach.py and analysis.py; channel_tab.py runs it when Analyze is 
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from html import escape
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from . import analysis, channel, coach, theme
 from .steps import Prefs, _elastic
 
-NOT_CHOSEN = "*"        # the remembered game before one is picked ("" is the untagged videos)
-
-
 def _day(text: str) -> str:
     return f"{date.fromisoformat(text):%d %b}"
+
+
+def when(stamp: str) -> str:
+    """"13 Dec 22:40" of a local "YYYY-MM-DDTHH:MM"."""
+    return f"{datetime.fromisoformat(stamp):%d %b %H:%M}"
 
 
 def based_on(found: analysis.Analysis) -> str:
@@ -29,7 +31,6 @@ def based_on(found: analysis.Analysis) -> str:
         span = first if first == last else f"{first} – {last}"
         parts.append(f"{len(found.videos)} video{'s' if len(found.videos) > 1 else ''} published {span}")
     parts.append(f"numbers of the last {found.days} days" if found.days else "numbers of all time")
-    parts.append(f"analyzed {_day(found.analyzed_on)}")
     if found.compared and not found.problem:
         parts.append(f"AI compared {len(found.best)} with {len(found.weakest)} on {coach.NAMES[found.metric]}")
         parts.append("read: titles, descriptions, hashtags, length, day/hour, scores, "
@@ -45,15 +46,16 @@ def _wrapped(label: QLabel | None = None) -> QLabel:
 
 
 class CoachCard(theme.Card):
-    asked = Signal(str, int)     # Analyze was pressed: the game, how many videos
+    asked = Signal(int)          # Analyze was pressed: how many videos
     changed = Signal()           # another report is on screen, or none
 
     def __init__(self, prefs: Prefs) -> None:
         super().__init__("Coach · Shorts only")
         self.prefs = prefs
-        prefs.register("youtube/coach_game", NOT_CHOSEN)
         prefs.register("youtube/coach_count", coach.COUNT_DEFAULT, int)
         self.report: channel.Report | None = None
+        self.kind = "short"                                 # the table's type filter: the coach is for Shorts
+        self.game = coach.ALL                               # and its game filter
         self.analysis: analysis.Analysis | None = None      # the one on screen
         self._busy = False
         self._note = ""                                     # the running job's progress, or why it failed
@@ -73,15 +75,9 @@ class CoachCard(theme.Card):
         row.addWidget(self.count)
         row.addWidget(QLabel("videos"))
         row.addSpacing(10)
-        row.addWidget(QLabel("Game"))
-        self.game = QComboBox()
-        self.game.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.game.currentIndexChanged.connect(self._game_changed)
-        row.addWidget(self.game)
-        row.addSpacing(10)
         self.button = QPushButton("Analyze")
         theme.set_role(self.button, "primary")
-        self.button.clicked.connect(lambda: self.asked.emit(self.game.currentData(), self.count.value()))
+        self.button.clicked.connect(lambda: self.asked.emit(self.count.value()))
         row.addWidget(self.button)
         self.body.addLayout(row)
 
@@ -105,25 +101,18 @@ class CoachCard(theme.Card):
         self.next, self.why, self.since = _wrapped(), _wrapped(), _wrapped()
         self.based = theme.muted(_wrapped())
         self.based.setToolTip("The AI never sees the video or hears its audio.")
-        for label in (self.next, self.why, self.since, self.based):
+        self.analyzed = theme.muted(_wrapped())
+        for label in (self.next, self.why, self.since, self.based, self.analyzed):
             box.addWidget(label)
         self.body.addWidget(self.content)
         self._show()
 
-    def set_report(self, report: channel.Report | None) -> None:
+    def set_report(self, report: channel.Report | None, kind: str = "short", game: str = coach.ALL) -> None:
+        self.kind, self.game = kind, game
         if report is not self.report:
             self.report = report
             if not self._busy:
                 self._note = ""
-        games = coach.games(report) if report is not None else []
-        if games != [self.game.itemData(i) for i in range(self.game.count())]:
-            kept = self.prefs.get("youtube/coach_game")
-            self.game.blockSignals(True)
-            self.game.clear()
-            for game in games:
-                self.game.addItem(game or "Untagged", game)
-            self.game.setCurrentIndex(games.index(kept) if kept in games else 0 if games else -1)
-            self.game.blockSignals(False)
         self._show()
 
     def set_busy(self, busy: bool, problem: str = "") -> None:
@@ -142,32 +131,39 @@ class CoachCard(theme.Card):
         self.prefs.set("youtube/coach_count", count)
         self._selector_changed()
 
-    def _game_changed(self, _index: int) -> None:
-        self.prefs.set("youtube/coach_game", self.game.currentData())
-        self._selector_changed()
-
     def _selector_changed(self) -> None:
         if not self._busy:
             self._note = ""
         self._show()
 
     def _show(self) -> None:
-        game = self.game.currentData()          # None: no public Short in the period
+        game = self.game
+        shorts = self.kind == "short"
+        any_short = self.report is not None and any(
+            v.short and v.privacy == "public" and coach.of_game(v, game) for v in self.report.videos)
         saved = None
-        if self.report is not None and game is not None:
-            saved = analysis.load(coach.period_days(self.report), game)
-        self.analysis = saved if saved is not None and saved.requested == self.count.value() else None
-        self.button.setEnabled(not self._busy and game is not None)
+        if any_short and shorts:
+            saved = analysis.load(coach.period_days(self.report), game, self.count.value())
+        # A Refresh since it was made: new data, so press Analyze again.
+        self.analysis = saved if saved is not None and saved.fetched == self.report.fetched else None
+        self.count.setEnabled(shorts)
+        self.button.setEnabled(not self._busy and any_short and shorts)
         self.button.setText("Analyzing…" if self._busy else "Analyze")
 
         message = escape(self._note)
         if not message and self.analysis is None:
-            if game is None:
-                message = "No public Shorts in this period."
+            if not shorts:
+                message = "Pick Shorts above to see the coach."
+            elif self.report is None:
+                message = "Press Refresh to read this period first."
+            elif not any_short:
+                message = "No public Shorts of this game in this period."
             elif saved is not None:
-                message = f"This report was made with {saved.requested} videos: press Analyze to update."
+                message = (f"Last analyzed at {when(saved.analyzed_at)}, before the last Refresh: press Analyze to update."
+                           if saved.analyzed_at else "The data changed since: press Analyze to update.")
             else:
-                message = f"Press Analyze to look at your last {self.count.value()} videos of this game."
+                which = "of any game" if game == coach.ALL else "of this game"
+                message = f"Press Analyze to look at your last {self.count.value()} videos {which}."
         self.message.setText(message)
         self.message.setVisible(bool(message))
         self.content.setVisible(self.analysis is not None)
@@ -201,3 +197,4 @@ class CoachCard(theme.Card):
             self.since.setText(f"Since {_day(since['date'])}: {coach.NAMES[metric]} "
                                f"{coach.shown(metric, since['then'])} → {coach.shown(metric, since['now'])}")
         self.based.setText(escape(based_on(found)))
+        self.analyzed.setText(f"Last analyzed at {when(found.analyzed_at)}" if found.analyzed_at else "")

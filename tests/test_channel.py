@@ -99,17 +99,21 @@ def test_all_time_asks_from_the_first_day(monkeypatch):
 
 
 def test_a_saved_report_loads_again_also_one_from_before(report, tmp_path, monkeypatch):
-    monkeypatch.setattr(channel, "_report_file", lambda: tmp_path / "r.json")
+    monkeypatch.setattr(channel, "report_file", lambda days: tmp_path / f"r{days}.json")
     channel.save_report(report)
-    assert channel.load_report() == report
-    old = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert channel.load_report(28) == report and channel.load_report(7) is None and report.fetched
+    old = json.loads((tmp_path / "r28.json").read_text(encoding="utf-8"))
     del old["long"], old["all_time"]
     old.update(previous=None, last_upload="2026-12-01", scheduled=1)       # no longer read
     for video in old["videos"]:
         for name in ("duration", "comments", "shares", "lost", "published_at", "length", "privacy"):
             del video[name]
-    (tmp_path / "r.json").write_text(json.dumps(old), encoding="utf-8")
-    assert channel.load_report().videos[0].length == 0
+    del old["fetched"]
+    (tmp_path / "r28.json").unlink()
+    monkeypatch.setattr(channel.config, "DATA_DIR", tmp_path)       # an older build's one file
+    (tmp_path / "channel").mkdir()
+    (tmp_path / "channel" / "report.json").write_text(json.dumps(old), encoding="utf-8")
+    assert channel.load_report(28).videos[0].length == 0 and channel.load_report(7) is None
 
 
 def test_the_period_is_full_days_up_to_yesterday():
@@ -142,6 +146,8 @@ def test_the_tab_shows_filters_and_opens_a_video(report, tmp_path, monkeypatch):
                                        sources={"SHORTS": 9, "YT_SEARCH": 1},
                                        start=report.start.isoformat(), end=report.end.isoformat()))
     tab = ChannelTab(steps.Prefs())
+    assert tab.kind_combo.currentData() == "short"             # where the coach is
+    tab.kind_combo.setCurrentIndex(0)
     tab.show_report(report)
     assert tab.table.rowCount() == 2 and [tab.table.item(r, 0).text() for r in range(2)] == ["b", "=A"]
     assert "2 public videos (1 scheduled not shown: see Upload)" in tab.status.text()    # "Next" is scheduled

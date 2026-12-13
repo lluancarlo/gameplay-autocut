@@ -108,7 +108,7 @@ Everything is in one list, the most recent day first:
 The channel is read when you connect, when you first open Upload and when you press **Refresh**.
 Apart from downloading its models, the app goes online only for YouTube: when you connect, and on
 the Channel pages.
-After a **Refresh** (or a change of period on Report), both Refresh buttons count down 30 seconds
+After a **Refresh**, both Refresh buttons count down 30 seconds
 before they can be used again, to stay within YouTube's limits.
 
 **One-time setup.** The app talks to YouTube through your own free Google Cloud
@@ -148,8 +148,12 @@ Both files are kept in `cache\account\`. Never share or commit them.
 
 ## Channel reports
 
-The last numbers read stay on screen the next time you open the app. You get totals and a table of
-every public video on your channel, filtered by **All videos**, **Shorts** or **Long videos**.
+Each period keeps the numbers read of it: switching period shows them again without asking YouTube
+(the line above the tiles says when they were read), and **Refresh** reads the period shown. You get
+totals and a table of
+every public video on your channel, filtered by **All videos**, **Shorts** or **Long videos**, and by
+game (**All games**, or the `[GAME]` tag a title starts with; titles without one are "Untagged").
+With one game picked, the tiles add up its videos with full numbers: YouTube has no totals by game.
 Scheduled, private and unlisted videos are left out (the line under the table counts them; Upload
 lists them).
 A video published inside the period that YouTube's reports do not have yet (they run 2–3 days
@@ -164,9 +168,9 @@ Select a video to see its **retention** in the selected period: the share still 
 moment (over 100% means replays), how that compares with videos of similar length, and the biggest
 drop. Click the chart to open YouTube at that second. YouTube may give no curve for a video with few views.
 
-The **coach** card says what to work on next, from your newest Shorts of one game. It runs only
-when you press **Analyze**: choose how many videos (5 to 20, 10 by default) and the game (a
-`[GAME]` tag at the start of a title; titles without one are "Untagged"). It takes the public
+The **coach** card says what to work on next, from your newest Shorts of the game picked at the top
+(or of all games). It runs only when you press **Analyze**: choose how many videos (5 to 20, 10 by
+default). It takes the public
 Shorts with 30 views or more, needs 5 of them, and uses the numbers of the period selected at the
 top. It shows:
 
@@ -176,7 +180,10 @@ top. It shows:
 - **Based on**: how many videos, their dates, the period, and what the AI read.
 
 The videos in the report are purple in the table, and its **Coach** column says Best, Weakest or
-Analyzed. Each period and game keeps its own report, so going back to one shows it again. The
+Analyzed. The coach follows the filters: it is shown with **Shorts** selected, and each period, game
+and number of videos keeps its own report (with when it was last analyzed), so going back to one shows
+it again. A **Refresh** brings new numbers, so the report of the period is cleared: press **Analyze**
+again. The
 targets and texts are in `config/coach.json` (in the built app, `_internal\config\coach.json`).
 
 The two sentences come from the app's own local AI (the clip review model, offline). It compares

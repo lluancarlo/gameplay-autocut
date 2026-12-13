@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import analysis, channel, coach, retention, theme, video_io, youtube
-from .coach_card import CoachCard
+from .coach_card import CoachCard, when
 from .cooldown import Cooldown
 from .steps import JobRunner, Prefs, Step, _elastic, _primary
 
@@ -205,8 +205,16 @@ class ChannelTab(Step):
         self.kind_combo = QComboBox()
         for name, kind in KINDS:
             self.kind_combo.addItem(name, kind)
-        self.kind_combo.currentIndexChanged.connect(lambda _i: self._show())
+        prefs.register("youtube/report_kind", "short")      # the coach's own: it looks at Shorts
+        self.kind_combo.setCurrentIndex(max(self.kind_combo.findData(prefs.get("youtube/report_kind")), 0))
+        self.kind_combo.currentIndexChanged.connect(self._kind_changed)
         top.addWidget(self.kind_combo)
+        self.game_combo = QComboBox()                    # filled from the report: the games of its videos
+        self.game_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.game_combo.setToolTip("The [GAME] tag a title starts with")
+        prefs.register("youtube/report_game", coach.ALL)
+        self.game_combo.currentIndexChanged.connect(self._game_changed)
+        top.addWidget(self.game_combo)
         self.export_button = QPushButton("Export CSV…")
         self.export_button.setIcon(theme.icon("fa6s.file-export"))
         self.export_button.clicked.connect(self._export)
@@ -302,9 +310,42 @@ class ChannelTab(Step):
         self._gate_refresh()
 
     def _days_changed(self, _index: int) -> None:
+        """Each period keeps what was read of it: shown again without asking YouTube."""
         self.prefs.set("youtube/report_days", self.days_combo.currentData())
-        if self.report is not None:
-            self._refresh_clicked()          # a read like any other
+        self.report = channel.load_report(self.days_combo.currentData())
+        self._selected = ""
+        self._show()
+        self._busy()
+        if self.report is None:
+            self.status.setText("Press Refresh to read this period's numbers.")
+            self.status.setToolTip("")
+
+    def _game_changed(self, _index: int) -> None:
+        if self.game_combo.signalsBlocked():
+            return
+        self.prefs.set("youtube/report_game", self.game_combo.currentData())
+        self._selected = ""
+        self._show()
+
+    def _fill_games(self) -> None:
+        """All games, then each of the report's, the remembered one picked."""
+        games = [coach.ALL] + (coach.games(self.report) if self.report is not None else [])
+        if games != [self.game_combo.itemData(i) for i in range(self.game_combo.count())]:
+            kept = self.prefs.get("youtube/report_game")
+            self.game_combo.blockSignals(True)
+            self.game_combo.clear()
+            for game in games:
+                self.game_combo.addItem("All games" if game == coach.ALL else game or "Untagged", game)
+            self.game_combo.setCurrentIndex(games.index(kept) if kept in games else 0)
+            self.game_combo.blockSignals(False)
+
+    def _game(self) -> str:
+        return self.game_combo.currentData() if self.game_combo.count() else coach.ALL
+
+    def _kind_changed(self, _index: int) -> None:
+        self.prefs.set("youtube/report_kind", self.kind_combo.currentData())
+        self._selected = ""
+        self._show()
 
     def _refresh_clicked(self) -> None:
         self.cooldown.start()
@@ -324,18 +365,21 @@ class ChannelTab(Step):
 
     def _fetched(self, report: channel.Report) -> None:
         channel.save_report(report)
-        self.show_report(report)
+        if report.days == self.days_combo.currentData():     # not if the period changed meanwhile
+            self.show_report(report)
+        else:
+            self._busy()
 
     def _restore(self) -> None:
         """The numbers of last time; nothing is read from YouTube or the model."""
-        report = channel.load_report()
+        report = channel.load_report(self.days_combo.currentData())
         if report is not None:
             self.show_report(report)
 
     # -- the coach
 
-    def analyze(self, game: str, count: int) -> None:
-        report = self.report
+    def analyze(self, count: int) -> None:
+        report, game = self.report, self._game()
         if report is None or self.ai_runner.busy():
             return
         cancel = video_io.Canceller()
@@ -376,10 +420,9 @@ class ChannelTab(Step):
         self.legend.setVisible(marked)
 
     def _gate_refresh(self) -> None:
-        """Refresh and the period both read YouTube: closed during a read and the pause after it."""
-        free = not self.runner.busy() and not self.cooldown.remaining()
-        for widget in (self.refresh_button, self.days_combo):
-            widget.setEnabled(free)
+        """Refresh reads YouTube: closed during a read and the pause after it. The period only shows what
+        was read of it, so it stays free."""
+        self.refresh_button.setEnabled(not self.runner.busy() and not self.cooldown.remaining())
         self.refresh_button.setText(self.cooldown.label())
 
     def _busy(self) -> None:
@@ -392,8 +435,7 @@ class ChannelTab(Step):
         self._busy()
 
     def _failed(self, error: str) -> None:
-        self.report = None              # not the numbers of another period under this one's name
-        self._show()
+        self._show()                    # what was read of this period before stays
         self._busy()
         self.status.setText(f"⚠ {error}")
         self.status.setToolTip(error)
@@ -401,8 +443,9 @@ class ChannelTab(Step):
     def _of_kind(self) -> list[channel.Video]:
         if self.report is None:
             return []
-        kind = self.kind_combo.currentData()
-        return [v for v in self.report.videos if not kind or v.short == (kind == "short")]
+        kind, game = self.kind_combo.currentData(), self._game()
+        return [v for v in self.report.videos
+                if (not kind or v.short == (kind == "short")) and coach.of_game(v, game)]
 
     def _videos(self) -> list[channel.Video]:
         """What the table and the CSV show: public videos alone ("" is a report saved before privacy was)."""
@@ -419,12 +462,16 @@ class ChannelTab(Step):
         return ", ".join(f"{n} {name}" for name, n in counts.items())
 
     def _show(self) -> None:
+        self._fill_games()
         videos = self._videos()
-        kind = self.kind_combo.currentData()
+        kind, game = self.kind_combo.currentData(), self._game()
         self.period_label.setVisible(self.report is not None)
         if self.report is not None:
             days = coach.period_days(self.report)
-            self.period_label.setText(f"{WHOSE[kind]} · {f'last {days} days' if days else 'all time'}")
+            fetched = f" · data from {when(self.report.fetched)}" if self.report.fetched else ""
+            whose = WHOSE[kind] + ("" if game == coach.ALL else f" · {self.game_combo.currentText()} (tiles: its "
+                                   "videos with full numbers, added up)")
+            self.period_label.setText(f"{whose} · {f'last {days} days' if days else 'all time'}{fetched}")
         self.export_button.setEnabled(bool(videos) and not self.runner.busy())
         for column in EXTRA:
             self.table.setColumnHidden(column, self.report is not None and self.report.basic)
@@ -449,7 +496,7 @@ class ChannelTab(Step):
             if self.table.item(row, 0).data(Qt.ItemDataRole.UserRole) == selected:
                 self.table.selectRow(row)
         self.table.blockSignals(False)
-        self.card.set_report(self.report)           # marks the rows
+        self.card.set_report(self.report, kind, game)     # marks the rows
         self._selection_changed()
         if self.report is None:
             for figure in self.figures:
@@ -457,6 +504,9 @@ class ChannelTab(Step):
             return
         totals = {"": self.report.totals, "short": self.report.shorts,
                   "long": self.report.long or channel.Stats()}[kind]
+        if game != coach.ALL:
+            # YouTube has no totals by game: the table's videos added up, those with full numbers
+            totals = coach.together([v for v in videos if not v.live])
         for figure, (_heading, value) in zip(self.figures, TILES):
             figure.setText(value(totals))
         start, end = (f"{d:%d %b}" for d in (self.report.start, self.report.end))
