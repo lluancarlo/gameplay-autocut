@@ -407,6 +407,10 @@ class MainWindow(QMainWindow):
         QProcess.startDetached(sys.executable, arguments)
         self.close()
 
+    def folders_in_use(self) -> list[Path] | None:
+        """The recordings a clean-up must leave alone, or None while a job is running."""
+        return None if any(step.busy() for step in self.steps) else self._open_folders()
+
     def _open_folders(self) -> list[Path]:
         analysis = self.session.analysis
         return [library.folder(analysis.path)] if analysis is not None else []
@@ -436,6 +440,8 @@ class MainWindow(QMainWindow):
     def open_settings(self) -> None:
         self.settings_dialog.exec()
         self.prefs.save()
+        if not any(step.busy() for step in self.steps):
+            self.upload_tab.reload()          # Clean now may have removed reels
 
     def _go(self, index: int) -> None:
         self.tabs.setCurrentIndex(index)
@@ -629,6 +635,10 @@ def run() -> int:
         return 0
     # Before the window, which reads its settings while it is being built.
     adopt_legacy_settings()
+    from . import storage_panel
+    from .steps import Prefs
+
+    storage_panel.at_start(Prefs())
     if ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(ICON_PATH)))
     window = MainWindow()

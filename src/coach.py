@@ -63,7 +63,7 @@ def period_days(report: Report) -> int:
 
 def _public_shorts(report: Report) -> list[Video]:
     """Newest first."""
-    return sorted((v for v in report.videos if v.short and v.privacy == "public"),
+    return sorted((v for v in report.videos if v.short and v.privacy == "public" and not v.live),
                   key=lambda v: v.published_at or v.published, reverse=True)
 
 

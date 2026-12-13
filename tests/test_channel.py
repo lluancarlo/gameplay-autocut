@@ -143,12 +143,64 @@ def test_the_tab_shows_filters_and_opens_a_video(report, tmp_path, monkeypatch):
                                        start=report.start.isoformat(), end=report.end.isoformat()))
     tab = ChannelTab(steps.Prefs())
     tab.show_report(report)
-    assert [tab.table.item(r, 0).text() for r in range(3)] == ["Next", "b", "=A"]     # most recent first
+    assert tab.table.rowCount() == 2 and [tab.table.item(r, 0).text() for r in range(2)] == ["b", "=A"]
+    assert "2 public videos (1 scheduled not shown: see Upload)" in tab.status.text()    # "Next" is scheduled
     assert tab.figures[0].text() == "400" and tab.export_button.isEnabled()
     tab.kind_combo.setCurrentIndex(1)
-    assert tab.table.rowCount() == 2 and tab.figures[0].text() == "100"
-    tab.table.selectRow(1)                                    # read today: nothing is asked of YouTube
+    assert tab.table.rowCount() == 1 and tab.figures[0].text() == "100"
+    tab.table.selectRow(0)                                    # read today: nothing is asked of YouTube
     assert not tab.detail.isHidden() and not tab.chart.isHidden() and not tab.detail_runner.busy()
     assert "Shorts feed 90%" in tab.detail_label.text() and tab.chart.second_at(10_000) == 20
     tab.kind_combo.setCurrentIndex(2)                         # the long video alone: the Short's curve goes
     assert tab.table.rowCount() == 1 and tab.figures[0].text() == "300" and tab.detail.isHidden()
+
+
+def test_a_video_analytics_has_not_reached_yet_takes_the_live_counts(monkeypatch, tmp_path):
+    """Published inside the period with nothing in Analytics: views, likes and comments as YouTube counts
+    them now. An older video with nothing in the period stays at zero: its live count is of all time."""
+    from datetime import timedelta
+
+    from google.auth.transport import requests as transport
+
+    from src import coach
+
+    today = date.today().isoformat() + "T10:00:00Z"
+    stats = {"statistics": {"viewCount": "995", "likeCount": "40", "commentCount": "3"}}
+
+    original = _item
+
+    def item(video_id):
+        found = {**original(video_id), **stats}
+        if video_id == "c":                                   # public, posted this morning
+            found["status"], found["snippet"] = {"privacyStatus": "public"}, {"title": "New", "publishedAt": today}
+        return found
+
+    monkeypatch.setattr(transport, "AuthorizedSession", _Session)
+    monkeypatch.setitem(globals(), "_item", item)
+    report = channel.fetch(_Creds(), 7)
+    new = next(v for v in report.videos if v.title == "New")
+    assert new.live and (new.views, new.likes, new.comments, new.engaged) == (995, 40, 3, 0)
+    assert not any(v.live for v in report.videos if v.title != "New")     # Analytics had them
+    assert new not in coach._public_shorts(report)
+
+    old = {**item("c"), "snippet": {"title": "Old", "publishedAt": (date.today() - timedelta(days=30)).isoformat()
+                                    + "T10:00:00Z"}}
+    monkeypatch.setitem(globals(), "_item", lambda i: old if i == "c" else item(i))
+    report = channel.fetch(_Creds(), 7)
+    assert next(v for v in report.videos if v.title == "Old").views == 0
+
+    widgets = pytest.importorskip("PySide6.QtWidgets")
+    _app = widgets.QApplication.instance() or widgets.QApplication([])
+    from src import config, steps
+    from src.channel_tab import COLUMNS, ChannelTab
+
+    monkeypatch.setitem(globals(), "_item", item)
+    report = channel.fetch(_Creds(), 7)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "cache")
+    monkeypatch.setattr(steps, "settings_file", lambda: tmp_path / "t.ini")
+    tab = ChannelTab(steps.Prefs())
+    tab.show_report(report)
+    row = next(r for r in range(tab.table.rowCount()) if tab.table.item(r, 0).text() == "New")
+    shown = {c[0]: tab.table.item(row, n).text() for n, c in enumerate(COLUMNS)}
+    assert (shown["Views"], shown["Comments"], shown["★ Stayed"], shown["Hours"]) == ("995", "3", "—", "—")
+    assert "Live count" in tab.table.item(row, 3).toolTip()

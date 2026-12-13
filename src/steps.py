@@ -2110,7 +2110,8 @@ class ShortsStep(Step):
                     for c in self.clips if c[:2] in self.rendered]
         typed = {self.rendered[c[:2]].name for c in self.clips if c[:2] in self.rendered and _typed_title(c, edits)}
         try:
-            youtube.record_render(self.analysis.game, rendered, retitled=typed)
+            reviews = {self.rendered[c[:2]]: c[4] or {} for c in self.clips if c[:2] in self.rendered}
+            youtube.record_render(self.analysis.game, rendered, retitled=typed, reviews=reviews)
         except OSError:
             pass
 
