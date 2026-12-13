@@ -38,7 +38,7 @@ def test_a_click_closes_both_buttons_for_30_seconds(pages, first):
     assert all(b.isEnabled() and b.text() == "Refresh" for b in buttons)
     buttons[first].click()
     assert all(not b.isEnabled() and b.text() == "Refresh (30s)" for b in buttons)
-    assert not report.days_combo.isEnabled()
+    assert report.days_combo.isEnabled()          # the period reads nothing: it stays free
     wait(1)
     assert buttons[0].text() == buttons[1].text() == "Refresh (29s)"
     buttons[0].click()
@@ -47,7 +47,7 @@ def test_a_click_closes_both_buttons_for_30_seconds(pages, first):
     wait(28.5)
     assert buttons[0].text() == "Refresh (1s)" and not buttons[0].isEnabled()
     wait(0.5)
-    assert all(b.isEnabled() and b.text() == "Refresh" for b in buttons) and report.days_combo.isEnabled()
+    assert all(b.isEnabled() and b.text() == "Refresh" for b in buttons)
 
 
 def test_a_read_ending_does_not_reopen_the_buttons(pages):

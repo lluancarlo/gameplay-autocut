@@ -65,8 +65,10 @@ def test_too_few_shorts_gives_no_scores():
     assert len(said.videos) == 2
 
 
-def test_the_games_are_listed_with_the_newest_shorts_game_first():
+def test_the_games_are_listed_with_the_newest_videos_game_first():
     videos = [_video(0, title="[one] a"), _video(1, title="b"), _video(2, title="[TWO] c"),
               _video(3, title="[PRIVATE] d", privacy="private"), _video(4, title="[LONG] e", short=False)]
-    assert coach.games(_report(videos)) == ["TWO", "", "ONE"]
+    assert coach.games(_report(videos)) == ["LONG", "TWO", "", "ONE"]           # long videos too: a filter of the page
+    every = coach.select(_report(videos), coach.ALL, 10)
+    assert {v.title for v in every.videos} == {"[one] a", "b", "[TWO] c"}
     assert coach.game_of(Video(title=" [gtavi] Jump")) == "GTAVI" and coach.game_of(Video(title="Jump")) == ""

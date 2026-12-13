@@ -61,7 +61,7 @@ def test_the_last_report_is_kept():
     report = channel.Report(date(2026, 1, 1), date(2026, 1, 28), channel.Stats(views=3), channel.Stats(),
                             [channel.Video(video_id="a", views=3)], channel.Stats(views=1), "2026-01-02", 1)
     channel.save_report(report)
-    assert channel.load_report() == report
+    assert channel.load_report(report.days) == report
 
 
 def test_an_older_builds_data_moves_in_once(tmp_path, monkeypatch):

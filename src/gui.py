@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import applog, config, library, migrate, sysmon, theme, video_io
+from . import applog, channel, config, library, migrate, sysmon, theme, video_io
 from .nav import Navigation
 
 APP_NAME = "Gameplay AutoCut"
@@ -429,7 +429,8 @@ class MainWindow(QMainWindow):
             return
         self._had_cache = config.DATA_DIR.is_dir()
         gone = [f for f in self._open_folders() if not f.is_dir()]
-        report = self.channel_tab.report is not None and not (config.DATA_DIR / "channel" / "report.json").is_file()
+        shown = self.channel_tab.report
+        report = shown is not None and shown.fetched and not channel.report_file(shown.days).is_file()
         listed = bool(self.upload_tab.rows) and not self.upload_tab.videos.path.is_file()
         if gone or report or listed:
             self.restart_without(gone[0] if gone else None)

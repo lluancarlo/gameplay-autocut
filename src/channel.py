@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 import json
 from dataclasses import asdict, dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -75,6 +75,12 @@ class Report:
     long: Stats | None = None         # its long videos alone
     all_time: bool = False
     basic: bool = False               # YouTube refused the extra numbers (BASE_METRICS only)
+    fetched: str = ""                 # when it was read, local "YYYY-MM-DDTHH:MM"; "" = before this was kept
+
+    @property
+    def days(self) -> int:
+        """The period asked for, 0 = all time."""
+        return 0 if self.all_time else (self.end - self.start).days + 1
 
 
 def period(days: int, today: date | None = None) -> tuple[date, date]:
@@ -151,7 +157,8 @@ def fetch(creds, days: int, log: Callable[[str], None] = lambda _m: None,
         if not videos[-1].views and (not days or published[:10] >= start.isoformat()):
             _live(videos[-1], item.get("statistics", {}))
     videos.sort(key=lambda v: (v.views, v.published_at), reverse=True)
-    return Report(start, end, totals, shorts, videos, long, not days, metrics == BASE_METRICS)
+    return Report(start, end, totals, shorts, videos, long, not days, metrics == BASE_METRICS,
+                  datetime.now().isoformat(timespec="minutes"))
 
 
 def _live(video: Video, statistics: dict) -> None:
@@ -188,24 +195,31 @@ def _per_video(ask, query: dict, ids: list[str]) -> tuple[dict[str, dict], set[s
     return numbers, short_ids
 
 
-def _report_file() -> Path:
-    return config.DATA_DIR / "channel" / "report.json"
+def report_file(days: int) -> Path:
+    return config.DATA_DIR / "channel" / f"report-{days}.json"
 
 
 def save_report(report: Report) -> None:
     data = asdict(report)
     data.update(start=report.start.isoformat(), end=report.end.isoformat())
     try:
-        _report_file().parent.mkdir(parents=True, exist_ok=True)
-        _report_file().write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        report_file(report.days).parent.mkdir(parents=True, exist_ok=True)
+        report_file(report.days).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
 
 
-def load_report() -> Report | None:
-    """The report read last time, or None."""
+def load_report(days: int) -> Report | None:
+    """The report of this period read last time, or None. An older build kept one, of any period."""
+    found = _read(report_file(days))
+    if found is None:
+        found = _read(config.DATA_DIR / "channel" / "report.json")
+    return found if found is not None and found.days == days else None
+
+
+def _read(path: Path) -> Report | None:
     try:
-        data = json.loads(_report_file().read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         for gone in ("previous", "last_upload", "scheduled"):      # an older build saved these too
             data.pop(gone, None)
         data.update(start=date.fromisoformat(data["start"]), end=date.fromisoformat(data["end"]),

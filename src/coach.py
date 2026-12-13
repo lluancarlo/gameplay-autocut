@@ -50,6 +50,13 @@ class Selection:
     weakest: list[Video]
 
 
+ALL = "*"           # every game ("" is the untagged videos)
+
+
+def of_game(video: Video, game: str) -> bool:
+    return game == ALL or game_of(video) == game
+
+
 def game_of(video: Video) -> str:
     """The "[GAME]" tag a title starts with, else "" (untagged)."""
     tag = re.match(r"\s*\[([^\]]{1,40})\]", video.title)
@@ -68,29 +75,32 @@ def _public_shorts(report: Report) -> list[Video]:
 
 
 def games(report: Report) -> list[str]:
-    """The games the public Shorts are tagged with ("" = untagged), the newest Short's first."""
-    return list(dict.fromkeys(game_of(v) for v in _public_shorts(report)))
+    """The games the public videos are tagged with ("" = untagged), the newest video's first."""
+    public = sorted((v for v in report.videos if v.privacy in ("public", "")),
+                    key=lambda v: v.published_at or v.published, reverse=True)
+    return list(dict.fromkeys(game_of(v) for v in public))
 
 
-def _together(videos: list[Video]) -> Stats:
+def together(videos: list[Video]) -> Stats:
     """The videos as one: the counts added up, the percentage viewed weighted by views."""
     views = sum(v.views for v in videos)
     return Stats(views=views, engaged=sum(v.engaged for v in videos),
                  percent=sum(v.percent * v.views for v in videos) / views if views else 0.0,
-                 likes=sum(v.likes for v in videos), subscribers=sum(v.subscribers for v in videos))
+                 likes=sum(v.likes for v in videos), subscribers=sum(v.subscribers for v in videos),
+                 minutes=sum(v.minutes for v in videos))
 
 
 def select(report: Report, game: str, count: int) -> Selection:
-    """The newest `count` public Shorts of `game` with enough views, and what they say."""
+    """The newest `count` public Shorts of `game` (ALL: of any) with enough views, and what they say."""
     rules = config.load("coach")
-    videos = [v for v in _public_shorts(report) if game_of(v) == game and v.views >= rules["min_views"]][:count]
+    videos = [v for v in _public_shorts(report) if of_game(v, game) and v.views >= rules["min_views"]][:count]
     days = period_days(report)
     if len(videos) < rules["min_shorts"]:
         said = rules["not_enough"]
         tip = said["tip"].format(count=len(videos), needed=rules["min_shorts"], min_views=rules["min_views"])
         return Selection(days, game, count, videos, [], "", said["headline"], tip, [], [])
 
-    total = _together(videos)
+    total = together(videos)
     scores = [Score(f["metric"], NAMES[f["metric"]], getattr(total, f["metric"]), f["below"])
               for f in rules["focuses"]]
     missed = next((f for f, score in zip(rules["focuses"], scores) if not score.passed), None)
