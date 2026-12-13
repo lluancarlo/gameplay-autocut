@@ -86,15 +86,15 @@ def test_the_report_lists_every_video_of_the_channel(report):
     assert first.title == "b" and not first.short
     assert (third.title, third.views, third.short, third.published) == ("Next", 0, True, "2999-01-01")
     assert (report.shorts.views, report.shorts.percent, report.long.views) == (100, 90, 300)
-    assert (report.last_upload, report.scheduled, report.all_time) == ("2026-12-01", 1, False)
+    assert not report.all_time
 
 
-def test_all_time_has_no_period_before(monkeypatch):
+def test_all_time_asks_from_the_first_day(monkeypatch):
     from google.auth.transport import requests as transport
 
     monkeypatch.setattr(transport, "AuthorizedSession", _Session)
     report = channel.fetch(_Creds(), 0)
-    assert report.all_time and report.previous is None and report.start == channel.ALL_TIME
+    assert report.all_time and report.start == channel.ALL_TIME
     assert not [p for _u, p in _Session.asked if "startDate" in p and p["startDate"] != "2008-07-01"]
 
 
@@ -104,6 +104,7 @@ def test_a_saved_report_loads_again_also_one_from_before(report, tmp_path, monke
     assert channel.load_report() == report
     old = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
     del old["long"], old["all_time"]
+    old.update(previous=None, last_upload="2026-12-01", scheduled=1)       # no longer read
     for video in old["videos"]:
         for name in ("duration", "comments", "shares", "lost", "published_at", "length", "privacy"):
             del video[name]
@@ -138,7 +139,8 @@ def test_the_tab_shows_filters_and_opens_a_video(report, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "cache")
     monkeypatch.setattr(steps, "settings_file", lambda: tmp_path / "t.ini")
     retention.save(retention.Retention("a", date.today().isoformat(), [0.5, 1.0], [0.8, 0.4],
-                                       sources={"SHORTS": 9, "YT_SEARCH": 1}))
+                                       sources={"SHORTS": 9, "YT_SEARCH": 1},
+                                       start=report.start.isoformat(), end=report.end.isoformat()))
     tab = ChannelTab(steps.Prefs())
     tab.show_report(report)
     assert [tab.table.item(r, 0).text() for r in range(3)] == ["Next", "b", "=A"]     # most recent first

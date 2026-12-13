@@ -1,28 +1,26 @@
-"""The local AI's suggestion under "Focus now": no Qt here (channel_tab.py runs it on a worker).
+"""The local AI's two sentences for the coach's report: no Qt here (analysis.py runs it).
 
-coach.py's rules still choose the focus. Everything the model is told comes from YouTube (titles,
-length, publish time, numbers and, when there is one, the retention curve), worked out here; the model
-(the one the clip review uses, offline, given text only) says what differs between the better and the
-weaker Shorts and proposes one experiment. It never sees a video. An answer quoting a percentage that
-is not in the data is thrown away.
+coach.py's rules choose the videos and the focus. Everything the model is told comes from YouTube (titles,
+descriptions, length, publish time, numbers and, when there is one, the retention curve), worked out
+here; the model (the one the clip review uses, offline, given text only) says what differs between the
+better and the weaker Shorts and proposes one experiment. It never sees a video. An answer quoting a
+percentage that is not in the data is thrown away.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import threading
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
+from statistics import mean, median
 from typing import Callable
 
-from . import coach, config, retention, video_io, youtube
+from . import coach, config, retention, video_io
 from .channel import Report, Video
 from .moments import judge
 
-VERSION = 5                      # part of the cache key: change it with the prompt
 PER_SIDE = 3                     # at most this many best and this many weakest Shorts
 
 ADVISE = """You coach a small gaming Shorts channel. The thing to improve is already chosen: {focus} \
@@ -31,12 +29,13 @@ ADVISE = """You coach a small gaming Shorts channel. The thing to improve is alr
 DATA (the only facts you have):
 {data}
 
-Compare the videos in "better" with the ones in "weaker". In "observation", say in at most 2 sentences what \
-differs between their titles, lengths, publish day and hour, or where viewers leave ("retention", when \
-given). If nothing clearly differs, say exactly that. In "experiment", give one concrete thing to do in the \
-next 5 uploads, in at most 2 sentences. List in "videos_used" the ids you relied on. You have not seen the \
-videos: never describe what is on screen. Write plain English. Never invent numbers, never say that \
-something caused a result, never mention anything that is not in the data."""
+"better" and "weaker" are the videos with the highest and lowest {focus}; "differences" sets the two groups \
+side by side. In "observation", say in one short sentence what differs between them. If nothing clearly \
+differs, say exactly that. In "experiment", give one concrete thing to do in the next 5 uploads, in one \
+short sentence. When "last_time" is given and its score did not improve, suggest something else. Call a \
+video "video A". You have not seen or heard the videos: never describe what is on screen. Write plain \
+English. Never invent numbers, never say that something caused a result, never mention anything that is \
+not in the data."""
 MEANING = {"stayed": "the share of viewers who did not swipe away at the start",
            "percent": "how much of each video is watched",
            "likes_per_1000": "likes per 1,000 engaged views",
@@ -51,74 +50,119 @@ class Unavailable(RuntimeError):
 class Suggestion:
     observation: str
     experiment: str
-    videos: list[str]            # titles the model relied on
-    compared: int                # videos it compared
-    curves: int = 0              # of them, with a retention curve
-
-
-def pick(pool: list[Video], metric: str) -> tuple[list[Video], list[Video]]:
-    """(better, weaker) by `metric`, among the Shorts the coach compares (one game's)."""
-    ranked = sorted(pool, key=lambda v: getattr(v, metric), reverse=True)
-    count = min(PER_SIDE, len(ranked) // 2)
-    return ranked[:count], ranked[::-1][:count]
 
 
 def _title(title: str) -> str:
     return " ".join(w for w in title.split() if not w.startswith("#"))[:90]
 
 
-def _published(video: Video) -> dict:
-    """The local day and hour it went public."""
+def _description(video: Video) -> str:
+    """Its first words, without links and hashtags."""
+    return " ".join(w for w in video.description.split() if not w.startswith(("#", "http")))[:150]
+
+
+def _hashtags(video: Video) -> list[str]:
+    return list(dict.fromkeys(tag.lower() for tag in re.findall(r"#\w+", f"{video.title} {video.description}")))[:8]
+
+
+def _when(video: Video) -> datetime | None:
+    """The local moment it went public."""
     try:
         when = datetime.fromisoformat(video.published_at.replace("Z", "+00:00"))
     except ValueError:
-        return {}
-    if when.tzinfo is not None:
-        when = when.astimezone()
-    return {"published_day": when.strftime("%A"), "published_hour": f"{when:%H}:00"}
+        return None
+    return when.astimezone() if when.tzinfo is not None else when
 
 
-def _curve(video: Video, curves: dict) -> dict:
-    found = retention.summary(curves.get(video.video_id), video.length)
-    if found is None:
+def _retention(video: Video, curve: retention.Retention | None) -> dict:
+    """The curve in words, where the views came from and who watched."""
+    if curve is None:
         return {}
-    said = {"watching_at_2_seconds": f"{found.at_2s:.0%}", "watching_at_the_end": f"{found.at_end:.0%}"}
-    if found.drop_second is not None:
-        said["biggest_drop"] = f"{found.drop:.0%} leave from second {found.drop_second:.0f}"
-    if found.replay_second is not None:
-        said["replayed_around_second"] = round(found.replay_second)
+    said = {}
+    found = retention.summary(curve, video.length)
+    if found is not None:
+        said = {"watching_at_2_seconds": f"{found.at_2s:.0%}", "watching_at_the_end": f"{found.at_end:.0%}"}
+        if found.drop_second is not None:
+            said["biggest_drop"] = f"{found.drop:.0%} leave from second {found.drop_second:.0f}"
+        if found.replay_second is not None:
+            said["replayed_around_second"] = round(found.replay_second)
+        if found.relative is not None:
+            said["against_similar_length"] = f"{found.relative:.2f} (0.5 is typical)"
+    total = sum(curve.sources.values())
+    if total:
+        top = sorted(curve.sources.items(), key=lambda s: s[1], reverse=True)[:3]
+        said["views_from"] = {k.replace("_", " ").lower(): f"{v / total:.0%}" for k, v in top}
+    for key, name in (("SUBSCRIBED", "subscribers"), ("UNSUBSCRIBED", "others")):
+        if key in curve.viewers:
+            views, percent = curve.viewers[key]
+            said[name] = f"{views:.0f} views, {percent:.0f}% watched"
     return said
 
 
-def facts(report: Report, metric: str, better: list[Video], weaker: list[Video],
-          curves: dict) -> tuple[dict, dict[str, Video]]:
+def _entry(key: str, video: Video, curves: dict) -> dict:
+    said = {"id": key, "title": _title(video.title)}
+    said.update({name: coach.shown(metric, getattr(video, metric)) for metric, name in coach.NAMES.items()})
+    said.update(views=video.views, shares=video.shares, comments=video.comments)
+    if video.duration:
+        said["average_view_seconds"] = round(video.duration)
+    if video.length:
+        said["length_seconds"] = round(video.length)
+    when = _when(video)
+    if when is not None:
+        said.update(published_day=when.strftime("%A"), published_hour=f"{when:%H}:00")
+    for name, value in (("description", _description(video)), ("hashtags", _hashtags(video)),
+                        ("retention", _retention(video, curves.get(video.video_id)))):
+        if value:
+            said[name] = value
+    return said
+
+
+def _differences(better: list[Video], weaker: list[Video], curves: dict) -> dict:
+    """What sets the two groups apart, worked out here: a small model compares badly."""
+    def at_2s(video: Video) -> float | None:
+        found = retention.summary(curves.get(video.video_id), video.length)
+        return None if found is None else 100 * found.at_2s
+
+    # (name, the figure of one video, how the group's is taken, the least gap worth saying, unit)
+    measures = (
+        ("length_seconds", lambda v: v.length or None, mean, 4, ""),
+        ("published_hour", lambda v: getattr(_when(v), "hour", None), median, 3, ""),
+        ("words_in_title", lambda v: len(_title(v.title).split()), mean, 2, ""),
+        ("words_in_description", lambda v: len(_description(v).split()), mean, 5, ""),
+        ("hashtags", lambda v: len(_hashtags(v)), mean, 2, ""),
+        ("titles_asking_a_question", lambda v: int("?" in v.title), sum, 2, ""),
+        ("watching_at_2_seconds", at_2s, mean, 8, "%"),
+    )
+    said = {}
+    for name, figure, together, gap, unit in measures:
+        groups = [[x for v in group if (x := figure(v)) is not None] for group in (better, weaker)]
+        if all(groups):
+            high, low = (together(group) for group in groups)
+            if abs(high - low) >= gap:
+                said[name] = {"better": f"{high:.0f}{unit}", "weaker": f"{low:.0f}{unit}"}
+    return said
+
+
+def facts(selection: coach.Selection, curves: dict,
+          previous: dict | None) -> tuple[dict, dict[str, Video]]:
     """What the model is told, and its short ids ("A", "B"...) back to the videos."""
-    ids: dict[str, Video] = {}
-
-    def entry(video: Video) -> dict:
-        key = "ABCDEFGH"[len(ids)]
-        ids[key] = video
-        said = {"id": key, "title": _title(video.title),
-                coach.NAMES[metric]: coach.shown(metric, getattr(video, metric)), "views": video.views}
-        if video.length:
-            said["length_seconds"] = round(video.length)
-        said.update(_published(video))
-        curve = _curve(video, curves)
-        if curve:
-            said["retention"] = curve
-        return said
-
-    data = {"all_shorts_now": coach.shown(metric, getattr(report.shorts, metric)),
-            "better": [entry(v) for v in better], "weaker": [entry(v) for v in weaker]}
-    if not report.all_time:
-        data["period_days"] = (report.end - report.start).days + 1
-    if report.previous is not None and report.previous.views:
-        data["all_shorts_previous_period"] = coach.shown(metric, getattr(report.previous, metric))
+    better, weaker = selection.best[:PER_SIDE], selection.weakest[:PER_SIDE]
+    ids = dict(zip("ABCDEF", better + weaker))
+    entries = [_entry(key, video, curves) for key, video in ids.items()]
+    data = {"all_analyzed": {s.name: f"{coach.shown(s.metric, s.value)} (target {coach.shown(s.metric, s.target)})"
+                             for s in selection.scores}}
+    if selection.days:
+        data["period_days"] = selection.days
+    data.update(differences=_differences(better, weaker, curves),
+                better=entries[:len(better)], weaker=entries[len(better):])
+    if previous:
+        data["last_time"] = {"date": previous["date"], "you_suggested": previous["suggested"],
+                             f"{coach.NAMES[previous['metric']]} then": previous["then"], "now": previous["now"]}
     return data, ids
 
 
-def check(answer: dict, data: dict, ids: dict[str, Video]) -> tuple[str, str, list[str]]:
-    """(observation, experiment, titles used), or Unavailable when the answer cannot be trusted."""
+def check(answer: dict, data: dict, ids: dict[str, Video]) -> Suggestion:
+    """The answer, or Unavailable when it cannot be trusted."""
     observation = str(answer.get("observation", "")).strip()
     experiment = str(answer.get("experiment", "")).strip()
     if not observation or not experiment:
@@ -126,24 +170,11 @@ def check(answer: dict, data: dict, ids: dict[str, Video]) -> tuple[str, str, li
     known = set(re.findall(r"\d+(?:\.\d+)?%", json.dumps(data)))
     if set(re.findall(r"\d+(?:\.\d+)?%", f"{observation} {experiment}")) - known:
         raise Unavailable("the answer quoted a number that is not in your data")
-    used = [_title(ids[k].title) for k in dict.fromkeys(answer.get("videos_used") or []) if k in ids]
     for key, video in ids.items():          # "video A" means nothing on screen: give the title
-        name = f"“{_title(video.title)}”"
+        name = f"“{_title(video.title) or video.title[:90]}”"      # a title can be hashtags alone
         observation, experiment = (re.sub(rf"\b[Vv]ideos? {key}\b", lambda _m: name, t)
                                    for t in (observation, experiment))
-    return observation, experiment, used
-
-
-def _cache() -> Path:
-    return config.DATA_DIR / "channel" / "coach.json"
-
-
-def _load_cache() -> dict:
-    try:
-        data = json.loads(_cache().read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return Suggestion(observation, experiment)
 
 
 def _server(cancel: video_io.Canceller) -> "judge.Server":
@@ -157,28 +188,14 @@ def _server(cancel: video_io.Canceller) -> "judge.Server":
     return judge.Server(exe, paths[0], paths[1], cfg)
 
 
-def last() -> Suggestion | None:
-    """The suggestion made last time, to show again without starting the model."""
-    try:
-        return Suggestion(**_load_cache()["last"]["suggestion"])
-    except (KeyError, TypeError):
-        return None
-
-
-def suggest(report: Report, cancel: video_io.Canceller,
+def suggest(report: Report, selection: coach.Selection, curves: dict[str, retention.Retention],
+            previous: dict | None, cancel: video_io.Canceller,
             log: Callable[[str], None] = lambda _m: None) -> Suggestion:
-    advice = coach.advise(report)
-    if not advice.metric:
+    """Ask the model about `selection`. `previous`: {"date", "metric", "then", "now", "suggested"} of the
+    report before."""
+    if not selection.metric or not selection.best:
         raise Unavailable("there are not enough Shorts to compare yet")
-    better, weaker = pick(advice.pool, advice.metric)
-    if not better:
-        raise Unavailable("there are not enough Shorts to compare yet")
-    data, ids = facts(report, advice.metric, better, weaker, retention.load())
-    key = hashlib.sha256(json.dumps([VERSION, advice.metric, data]).encode()).hexdigest()
-    previous = _load_cache().get("last") or {}
-    if previous.get("key") == key:
-        return Suggestion(**previous["suggestion"])
-
+    data, ids = facts(selection, curves, previous)
     server = _server(cancel)
     finished = threading.Event()
 
@@ -193,16 +210,14 @@ def suggest(report: Report, cancel: video_io.Canceller,
         log("Starting the local AI…")
         server.start(cancel)
         schema = {"type": "object",
-                  "properties": {"observation": {"type": "string", "maxLength": 400},
-                                 "experiment": {"type": "string", "maxLength": 300},
-                                 "videos_used": {"type": "array", "items": {"type": "string", "enum": list(ids)},
-                                                 "maxItems": len(ids)}},
-                  "required": ["observation", "experiment", "videos_used"]}
+                  "properties": {"observation": {"type": "string", "maxLength": 240},
+                                 "experiment": {"type": "string", "maxLength": 200}},
+                  "required": ["observation", "experiment"]}
         log("The AI is writing its suggestion…")
-        text = ADVISE.format(focus=coach.NAMES[advice.metric], meaning=MEANING[advice.metric],
-                             data=json.dumps(data, indent=1, ensure_ascii=False))
-        answer = server.ask([{"type": "text", "text": text}], 500, schema=schema, raw=True)
-        observation, experiment, used = check(answer, data, ids)
+        text = ADVISE.format(focus=coach.NAMES[selection.metric], meaning=MEANING[selection.metric],
+                             data=json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+        answer = server.ask([{"type": "text", "text": text}], 300, schema=schema, raw=True)
+        return check(answer, data, ids)
     except (video_io.Cancelled, Unavailable):
         raise
     except Exception as error:  # noqa: BLE001 -- the rules' advice stays; say why there is no more
@@ -211,12 +226,3 @@ def suggest(report: Report, cancel: video_io.Canceller,
     finally:
         finished.set()
         server.stop()
-    result = Suggestion(observation, experiment, used, compared=len(ids),
-                        curves=sum("retention" in v for side in ("better", "weaker") for v in data[side]))
-    try:
-        _cache().parent.mkdir(parents=True, exist_ok=True)
-        youtube._write_atomic(_cache(), json.dumps({"last": {"key": key, "suggestion": vars(result)}},
-                                                   ensure_ascii=False, indent=1))
-    except OSError:
-        pass
-    return result

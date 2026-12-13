@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 import json
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -61,6 +61,7 @@ class Video(Stats):
     published_at: str = ""    # the same moment as YouTube writes it (UTC)
     length: float = 0.0       # seconds
     privacy: str = ""
+    description: str = ""
 
 
 @dataclass
@@ -70,9 +71,6 @@ class Report:
     totals: Stats             # the whole channel
     shorts: Stats             # its Shorts alone
     videos: list[Video]
-    previous: Stats | None = None     # the Shorts of the same number of days before
-    last_upload: str | None = None    # "YYYY-MM-DD" of the newest public video, whatever the period
-    scheduled: int = 0                # videos waiting for their publish time
     long: Stats | None = None         # its long videos alone
     all_time: bool = False
     basic: bool = False               # YouTube refused the extra numbers (BASE_METRICS only)
@@ -132,36 +130,25 @@ def fetch(creds, days: int, log: Callable[[str], None] = lambda _m: None,
     rows = ask({**query, "dimensions": "creatorContentType"})
     shorts, long = _of_type(rows, "shorts"), _of_type(rows, "videoOnDemand")
 
-    previous = None
-    if days:
-        before = {**query, "startDate": (start - timedelta(days=days)).isoformat(),
-                  "endDate": (start - timedelta(days=1)).isoformat(), "dimensions": "creatorContentType"}
-        previous = _of_type(ask(before), "shorts")
-
     log("Reading your videos…")
     _channel, items = youtube.channel_videos(get)
     log("Reading the videos' numbers…")
     numbers, short_ids = _per_video(ask, query, [item["id"] for item in items])
 
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    videos, public, scheduled = [], [], 0
+    videos = []
     for item in items:
         video_id, snippet, status = item["id"], item.get("snippet", {}), item.get("status", {})
-        privacy, publish_at = status.get("privacyStatus", ""), status.get("publishAt", "")
-        published = str(publish_at or snippet.get("publishedAt", ""))
+        privacy = status.get("privacyStatus", "")
+        published = str(status.get("publishAt") or snippet.get("publishedAt", ""))
         length = youtube.duration_seconds(item.get("contentDetails", {}).get("duration", ""))
         row = numbers.get(video_id)
         short = video_id in short_ids if row and short_ids is not None else 0 < length <= SHORT_SECONDS
         videos.append(Video(video_id=video_id, title=snippet.get("title") or video_id, published=published[:10],
                             published_at=published, short=short, length=length, privacy=privacy,
+                            description=snippet.get("description") or "",
                             **_numbers(row or {})))
-        if privacy == "public":
-            public.append(published[:10])
-        elif publish_at > now:
-            scheduled += 1
     videos.sort(key=lambda v: (v.views, v.published_at), reverse=True)
-    return Report(start, end, totals, shorts, videos, previous, max(filter(None, public), default=None), scheduled,
-                  long, not days, metrics == BASE_METRICS)
+    return Report(start, end, totals, shorts, videos, long, not days, metrics == BASE_METRICS)
 
 
 def _per_video(ask, query: dict, ids: list[str]) -> tuple[dict[str, dict], set[str] | None]:
@@ -207,9 +194,10 @@ def load_report() -> Report | None:
     """The report read last time, or None."""
     try:
         data = json.loads(_report_file().read_text(encoding="utf-8"))
+        for gone in ("previous", "last_upload", "scheduled"):      # an older build saved these too
+            data.pop(gone, None)
         data.update(start=date.fromisoformat(data["start"]), end=date.fromisoformat(data["end"]),
                     totals=Stats(**data["totals"]), shorts=Stats(**data["shorts"]),
-                    previous=Stats(**data["previous"]) if data.get("previous") else None,
                     long=Stats(**data["long"]) if data.get("long") else None,
                     videos=[Video(**v) for v in data["videos"]])
         return Report(**data)

@@ -44,6 +44,7 @@ ACCENT_HOVER = "#9d74f8"
 ACCENT_PRESSED = "#7546dc"
 SUCCESS, SUCCESS_HOVER = "#1f9d55", "#23b262"
 DANGER, DANGER_HOVER = "#d63c47", "#e5525c"
+ANALYZED = "#3d2a72"      # table rows of the videos in the coach's report
 
 
 def palette() -> QPalette:
@@ -94,6 +95,8 @@ QLabel#pageTitle {{ font-size: 20px; font-weight: 700; }}
 
 QFrame#card {{ background: {SURFACE}; border: 1px solid {BORDER_SOFT}; border-radius: 10px; }}
 QLabel#cardTitle {{ font-weight: 700; }}
+QLabel#score {{ border: 1px solid {BORDER}; border-radius: 6px; padding: 3px 8px; }}
+QLabel#score[role="focus"] {{ border: 2px solid {ACCENT}; padding: 2px 7px; }}
 QGroupBox {{ border: 1px solid {BORDER_SOFT}; border-radius: 8px; margin-top: 18px; padding-top: 4px; }}
 QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 8px; padding: 0 2px;
     font-weight: 700; }}

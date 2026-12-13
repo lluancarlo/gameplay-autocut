@@ -155,23 +155,31 @@ likes and subscribers per 1,000 engaged views. "Stayed" is engaged views ÷ view
 stand-in for Studio's "Stayed to watch", which the API does not provide. YouTube's numbers
 run 2–3 days behind.
 
-Select a video to see its **retention**: the share still watching at each moment (over 100% means
-replays), how that compares with videos of similar length, and the biggest drop. Click the chart to
-open YouTube at that second. YouTube may give no curve for a video with few views.
+Select a video to see its **retention** in the selected period: the share still watching at each
+moment (over 100% means replays), how that compares with videos of similar length, and the biggest
+drop. Click the chart to open YouTube at that second. YouTube may give no curve for a video with few views.
 
-The **coach** panel names one thing to work on, shows the Shorts that do it best and worst,
-and the table's Coach column flags weak or strong openings, replays and liked-but-unseen
-videos, each compared with your own typical Short of the same game (a `[GAME]` tag at the
-start of a title; titles without one are compared together). It needs 5 Shorts with 30 views or
-more. A second line points out a gap in posting, falling or rising reach, or a video worth a
-follow-up. Its cut-offs and texts are in `config/coach.json` (in the built app,
-`_internal\config\coach.json`).
+The **coach** card says what to work on next, from your newest Shorts of one game. It runs only
+when you press **Analyze**: choose how many videos (5 to 20, 10 by default) and the game (a
+`[GAME]` tag at the start of a title; titles without one are "Untagged"). It takes the public
+Shorts with 30 views or more, needs 5 of them, and uses the numbers of the period selected at the
+top. It shows:
 
-Under it, the app's own local AI (the clip review model, offline) says what differs between your
-best and weakest Shorts and proposes one experiment. It reads only what YouTube publishes about
-them (title, length, publish time, numbers, retention); it does not watch the videos, so it can
-say where people leave but not what was on screen. It can be wrong. If Refresh says the sign-in
-does not include reports, press **Reconnect** in Settings.
+- what to fix, and four scores against their targets (stayed, average viewed, likes and
+  subscribers per 1,000), with the one in focus marked;
+- **Do next** and **Why**, and how the score moved since the report before;
+- **Based on**: how many videos, their dates, the period, and what the AI read.
+
+The videos in the report are purple in the table, and its **Coach** column says Best, Weakest or
+Analyzed. Each period and game keeps its own report, so going back to one shows it again. The
+targets and texts are in `config/coach.json` (in the built app, `_internal\config\coach.json`).
+
+The two sentences come from the app's own local AI (the clip review model, offline). It compares
+your best and weakest videos using what YouTube publishes about them: titles, descriptions,
+hashtags, length, publish day and hour, numbers, retention and where the views came from. It never
+sees a video or hears its audio, so it can say where people leave but not what was on screen, and
+it can be wrong. Without the model you still get the scores and a standard tip. If Refresh says the
+sign-in does not include reports, press **Reconnect** in Settings.
 
 ## Run from source
 

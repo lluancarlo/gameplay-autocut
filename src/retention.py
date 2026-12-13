@@ -1,8 +1,9 @@
 """Where viewers stay and leave, one video at a time: no Qt here (channel_tab.py draws it).
 
-The YouTube Analytics audience retention report gives 100 points of a video, over its whole life. A
+The YouTube Analytics audience retention report gives 100 points of a video, over the report's period. A
 video with few views, or one YouTube keeps no curve for, comes back empty; that and a refused request
-are shown as they are and never stop the report. What was read today is kept in cache/channel/.
+are shown as they are and never stop the report. What was read today is kept in cache/channel/, a
+video and period at a time.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from datetime import date
 from pathlib import Path
 
 from . import config, youtube
-from .channel import ALL_TIME, REPORTS_URL, Video, _rows
+from .channel import REPORTS_URL, Video, _rows
 
 WINDOW = 5      # points (hundredths of the video) a drop is measured over
 _saving = threading.Lock()      # Refresh and a selected video may be read at the same time
@@ -30,6 +31,8 @@ class Retention:
     sources: dict[str, int] = field(default_factory=dict)       # views by traffic source
     viewers: dict[str, list[float]] = field(default_factory=dict)   # SUBSCRIBED...: [views, average % viewed]
     problem: str = ""                                    # why YouTube did not answer
+    start: str = ""                                      # the period asked for, "YYYY-MM-DD"
+    end: str = ""
 
 
 @dataclass
@@ -66,13 +69,14 @@ def summary(retention: Retention | None, length: float) -> Summary | None:
                    relative=sum(retention.relative) / len(retention.relative) if retention.relative else None)
 
 
-def fetch(get, video: Video, today: date | None = None) -> Retention:
-    """Ask YouTube about one video (`get`: youtube.api_get). A refusal is kept in `problem`."""
+def fetch(get, video: Video, start: date, end: date, today: date | None = None) -> Retention:
+    """Ask YouTube about one video from `start` to `end` (`get`: youtube.api_get). A refusal is kept in
+    `problem`."""
     today = today or date.today()
-    result = Retention(video.video_id, today.isoformat())
-    query = {"ids": "channel==MINE",
-             "startDate": min(video.published or ALL_TIME.isoformat(), today.isoformat()),
-             "endDate": today.isoformat(), "filters": f"video=={video.video_id}"}
+    result = Retention(video.video_id, today.isoformat(), start=start.isoformat(), end=end.isoformat())
+    query = {"ids": "channel==MINE",        # not before the video was out, and never past `end`
+             "startDate": min(max(result.start, video.published), result.end),
+             "endDate": result.end, "filters": f"video=={video.video_id}"}
 
     def ask(dimensions: str, metrics: str) -> list[dict]:
         try:
@@ -105,15 +109,17 @@ def _load_all() -> dict:
         return {}
 
 
-def load() -> dict[str, Retention]:
-    """Every video read so far, by id."""
-    found = {}
-    for video_id, raw in _load_all().items():
-        try:
-            found[video_id] = Retention(**raw)
-        except TypeError:
-            continue
-    return found
+def _key(video_id: str, start: str, end: str) -> str:
+    return f"{video_id} {start} {end}"
+
+
+def cached(video_id: str, start: date, end: date, today: date | None = None) -> Retention | None:
+    """What was read today about the video in this period, or None."""
+    try:
+        kept = Retention(**_load_all()[_key(video_id, start.isoformat(), end.isoformat())])
+    except (KeyError, TypeError):
+        return None
+    return kept if kept.fetched == (today or date.today()).isoformat() else None
 
 
 def save(retention: Retention) -> None:
@@ -121,8 +127,9 @@ def save(retention: Retention) -> None:
     if retention.problem:
         return
     with _saving:
-        data = _load_all()
-        data[retention.video_id] = asdict(retention)
+        data = {k: v for k, v in _load_all().items()                 # an older day's is never read again
+                if isinstance(v, dict) and v.get("fetched") == retention.fetched}
+        data[_key(retention.video_id, retention.start, retention.end)] = asdict(retention)
         try:
             _file().parent.mkdir(parents=True, exist_ok=True)
             youtube._write_atomic(_file(), json.dumps(data, ensure_ascii=False))
@@ -130,12 +137,12 @@ def save(retention: Retention) -> None:
             pass
 
 
-def read(get, video: Video, today: date | None = None) -> Retention:
-    """The video's retention: what was read today, else asked for now."""
+def read(get, video: Video, start: date, end: date, today: date | None = None) -> Retention:
+    """The video's retention in the period: what was read today, else asked for now."""
     today = today or date.today()
-    kept = load().get(video.video_id)
-    if kept is not None and kept.fetched == today.isoformat():
+    kept = cached(video.video_id, start, end, today)
+    if kept is not None:
         return kept
-    result = fetch(get, video, today)
+    result = fetch(get, video, start, end, today)
     save(result)
     return result
