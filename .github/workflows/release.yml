@@ -1,8 +1,11 @@
 # Builds GameplayAutoCut.exe on Windows and publishes it as a release zip.
 #
-#   push to master                              -> rolling `latest` prerelease
-#   git tag v1.0.0 && git push origin v1.0.0    -> permanent release for the tag
+#   push to master                              -> release v<VERSION>.<next number>
+#   git tag v1.0.0 && git push origin v1.0.0    -> release for that tag
 #   Actions -> Release -> Run workflow          -> build only, artifact, no release
+#
+# The VERSION file holds major.minor (e.g. 1.0). The last number is counted
+# from the existing tags, and restarts at 0 when VERSION changes.
 #
 # The release carries three files: the zip, a SHA-256 checksum file, and a
 # build provenance attestation. Together they answer the two questions an
@@ -23,6 +26,11 @@ on:
 permissions:
   contents: read
 
+# One run at a time per ref, so two quick pushes cannot pick the same number.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: windows-latest
@@ -34,6 +42,31 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the version is counted from the tags
+
+      - name: Pick version
+        id: version
+        shell: pwsh
+        run: |
+          if ('${{ github.ref_type }}' -eq 'tag') {
+            $tag = '${{ github.ref_name }}'
+          } else {
+            $base = (Get-Content VERSION -Raw).Trim()
+            if ($base -notmatch '^\d+\.\d+$') { throw "VERSION must be major.minor, got '$base'" }
+            $pattern = "^v$([regex]::Escape($base))\.(\d+)$"
+            # A re-run of the same commit keeps its number.
+            $tag = git tag --points-at HEAD | Where-Object { $_ -match $pattern } | Select-Object -First 1
+            if (-not $tag) {
+              $last = git tag -l "v$base.*" |
+                ForEach-Object { if ($_ -match $pattern) { [int]$Matches[1] } } |
+                Sort-Object | Select-Object -Last 1
+              $next = if ($null -eq $last) { 0 } else { $last + 1 }
+              $tag = "v$base.$next"
+            }
+          }
+          Write-Host "Version: $tag"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
 
       - uses: actions/setup-python@v5
         with:
@@ -48,6 +81,13 @@ jobs:
           pip install -r requirements-vision.txt
           pip install --no-deps -r requirements-ocr.txt
           python -c "import onnxruntime as o; assert 'DmlExecutionProvider' in o.get_available_providers(), o.get_available_providers()"
+
+      # A failing test stops the job, so nothing is built or published.
+      # `python -m` puts the repo root on the path for `from src import ...`.
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests -q
 
       - name: Build GameplayAutoCut.exe
         run: pyinstaller GameplayAutoCut.spec --noconfirm --clean
@@ -88,26 +128,20 @@ jobs:
             release/GameplayAutoCut.zip
             release/SHA256SUMS.txt
 
-      # Two kinds of release off one build. A tag gets a permanent release
-      # under its own name; a master commit overwrites the rolling `latest`
-      # prerelease, so the download URL never moves and the tag it hangs on is
-      # dragged forward to the new commit. Manual runs publish nothing.
+      # The release creates the version tag on this commit. A tag made with the
+      # workflow's own token does not start another run. Manual runs publish
+      # nothing.
       - name: Publish release
         if: github.event_name == 'push'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $isTag = '${{ github.ref_type }}' -eq 'tag'
-          if ($isTag) {
-            $tag = '${{ github.ref_name }}'
-            $title = "Gameplay AutoCut $tag"
-            $extra = @()
-          } else {
-            $tag = 'latest'
-            $title = 'Gameplay AutoCut latest (master)'
-            $extra = @('--prerelease')
-          }
+          $tag = '${{ steps.version.outputs.tag }}'
+          $title = "Gameplay AutoCut $tag"
+
+          gh release view $tag > $null 2>&1
+          if ($LASTEXITCODE -eq 0) { Write-Host "$tag is already released"; exit 0 }
 
           # The body lives in .github/release-notes.md -- markdown full of
           # backticks and pipes does not survive being inlined here.
@@ -119,17 +153,8 @@ jobs:
           $notes = $notes.Replace('__EXE_HASH__', (Get-FileHash publish/GameplayAutoCut.exe -Algorithm SHA256).Hash.ToLower())
           Set-Content -Path release/notes.md -Value $notes -Encoding utf8
 
-          # Nothing updates a release in place with new assets, so the rolling
-          # one is torn down first -- tag included, or the new one would be cut
-          # from the old commit.
-          if (-not $isTag) {
-            gh release view $tag > $null 2>&1
-            if ($LASTEXITCODE -eq 0) { gh release delete $tag --yes --cleanup-tag }
-          }
-
           gh release create $tag `
             release/GameplayAutoCut.zip release/SHA256SUMS.txt `
             --target ${{ github.sha }} `
             --title $title `
-            --notes-file release/notes.md `
-            @extra
+            --notes-file release/notes.md
