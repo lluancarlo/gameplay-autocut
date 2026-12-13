@@ -12,6 +12,7 @@ publish/
 # Downloaded models and analysis caches.
 /cache/
 /publish-keep/
+/build.log
 GameplayAutoCut-data/
 VVideo-data/
 

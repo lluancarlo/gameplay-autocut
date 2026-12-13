@@ -52,9 +52,9 @@ def test_write_titles_writes_the_manifest_beside_the_reels(tmp_path):
     manifest = youtube.Manifest.load(path)
     # only rendered clips, in recording order; the label stands in for a missing AI title
     assert [(s.file, s.start, s.end, s.title, s.description) for s in manifest.shorts] == [
-        ("d.mp4", 50.0, 70.0, "crash", "Only a description"),
+        ("d.mp4", 50.0, 70.0, "crash", ""),                # the game has no description: empty, not the AI's
         ("b.mp4", 100.0, 118.25, "chase", ""),
-        ("a.mp4", 736.78, 779.5, "Truck flipped", "Full send."),
+        ("a.mp4", 736.78, 779.5, "Truck flipped", ""),
     ]
     assert all(manifest.file(s).is_file() for s in manifest.shorts)
     assert not any(s.uploaded or s.publish_at for s in manifest.shorts)

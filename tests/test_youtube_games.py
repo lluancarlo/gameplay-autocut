@@ -1,4 +1,4 @@
-﻿"""Upload's post template (tags, title prefix, description footer) is kept per game."""
+﻿"""Settings > Youtube posts is kept per game, and Upload posts a list with its own game's."""
 
 import os
 
@@ -31,55 +31,89 @@ def _tab(game="gta6"):
     return prefs, UploadTab(prefs)
 
 
-def test_gta6_keeps_the_config_values_and_wardogs_has_its_own(app, ini):
-    _prefs, tab = _tab("gta6")
-    assert tab.prefix_edit.text() == "[GTAVI]" and "gta6" in tab.tags_edit.text()
-    tab.set_game("wardogs")
-    assert tab.prefix_edit.text() == "" and tab.footer_edit.text() == ""
-    assert tab.tags_edit.text().split(",")[0] == "wardogs" and "gta6" not in tab.tags_edit.text()
-    tab.set_game("other")
-    assert (tab.tags_edit.text(), tab.prefix_edit.text(), tab.footer_edit.text()) == ("", "", "")
+def _posts(game="gta6"):
+    from src import steps
+    from src.post_settings import PostSettings
+
+    prefs = steps.Prefs()
+    prefs.set("app/game", game)
+    return prefs, PostSettings(prefs)
 
 
-def test_edits_round_trip_per_game(app, ini):
-    _prefs, tab = _tab("gta6")
-    tab.prefix_edit.setText("[A]")
-    tab.set_game("wardogs")
-    tab.prefix_edit.setText("[W]")
-    tab.footer_edit.setText("#wd")
-    tab.tags_edit.setText("x,y")
-    assert tab.defaults.title_prefix == "[W]" and tab.defaults.description_footer == "#wd"
-    tab.set_game("gta6")
-    assert tab.prefix_edit.text() == "[A]" and tab.footer_edit.text() != "#wd"
-    tab.set_game("wardogs")
-    assert (tab.prefix_edit.text(), tab.footer_edit.text(), tab.tags_edit.text()) == ("[W]", "#wd", "x,y")
+def _shown(posts):
+    return (posts.pattern_edit.text(), posts.prefix_edit.text(), posts.description_edit.toPlainText(),
+            posts.upper_check.isChecked())
 
 
-def test_no_game_means_empty_fields_and_no_crash(app, ini):
-    prefs, tab = _tab("")
-    assert (tab.tags_edit.text(), tab.prefix_edit.text(), tab.footer_edit.text()) == ("", "", "")
-    assert not tab.tags_edit.isEnabled()
-    tab.tags_edit.setText("a")          # nothing to save into
-    tab.apply_defaults()
-    assert tab.defaults.title_prefix == "" and tab.defaults.description_footer == ""
-    assert not [k for k in prefs.values if k.startswith("youtube/") and k.count("/") == 2]
+def test_each_game_starts_with_its_own_settings(app, ini):
+    _prefs, posts = _posts("gta6")
+    default = "$PREFIX $TITLE $TAGS"
+    assert _shown(posts) == (default, "GTA6", "", True) and posts.tags_edit.text() == "gta6,gameplay,moments"
+    posts.show_game("wardogs")
+    assert _shown(posts) == (default, "WARDOGS", "", True)
+    assert posts.tags_edit.text() == "wardogs,gameplay,moments"
+    posts.show_game("other")
+    assert _shown(posts) == (default, "", "", True) and posts.tags_edit.text() == ""
 
 
-def test_old_global_prefs_move_into_the_gta6_slot(app, ini):
+def test_every_game_is_saved_also_one_not_opened_again(app, ini):
+    prefs, posts = _posts("gta6")
+    posts.show_game("wardogs")
+    posts.pattern_edit.setText("$TITLE $PREFIX")
+    posts.prefix_edit.setText("[W]")
+    posts.tags_edit.setText("x,y")
+    posts.description_edit.setPlainText("WarDogs gameplay.")
+    posts.upper_check.setChecked(False)
+    assert prefs.get("app/game") == "gta6"                 # editing a game does not change the one analyzed
+    prefs.save()
+    later, again = _posts("gta6")
+    later.save()                                           # a session that never looks at WarDogs
+    _prefs, again = _posts("wardogs")
+    assert _shown(again) == ("$TITLE $PREFIX", "[W]", "WarDogs gameplay.", False)
+    assert again.tags_edit.text() == "x,y"
+    again.show_game("gta6")
+    assert _shown(again)[1:] == ("GTA6", "", True)
+
+
+def test_the_example_warns_about_a_bad_pattern(app, ini):
+    _prefs, posts = _posts()
+    assert posts.example_label.text().startswith("Example: GTA6 MY TITLE #gta6")
+    posts.pattern_edit.setText("$PREFIX")
+    assert "$TITLE" in posts.example_label.text() and posts.example_label.text().startswith("⚠")
+
+
+def test_old_global_prefs_move_into_the_games(app, ini):
     from PySide6.QtCore import QSettings
 
     old = QSettings(str(ini), QSettings.Format.IniFormat)
     old.setValue("youtube/prefix", "[MINE]")
     old.setValue("youtube/tags", "a,b")
-    old.setValue("youtube/footer", "#mine")
+    old.setValue("youtube/upper", "false")
     old.sync()
-    prefs, tab = _tab("gta6")
-    assert (tab.prefix_edit.text(), tab.tags_edit.text(), tab.footer_edit.text()) == ("[MINE]", "a,b", "#mine")
+    prefs, posts = _posts("gta6")
+    assert (posts.prefix_edit.text(), posts.tags_edit.text(), posts.upper_check.isChecked()) == ("[MINE]", "a,b", False)
     prefs.save()
     saved = QSettings(str(ini), QSettings.Format.IniFormat)
     assert saved.value("youtube/gta6/prefix") == "[MINE]" and saved.value("youtube/prefix") is None
-    tab.set_game("wardogs")
-    assert tab.prefix_edit.text() == ""      # not inherited
+    posts.show_game("wardogs")
+    assert posts.prefix_edit.text() == "WARDOGS"           # not inherited
+    assert not posts.upper_check.isChecked()               # the one capitals switch was for every game
+
+
+def test_upload_uses_the_game_of_the_list_not_the_one_analyzed(app, ini, tmp_path):
+    from src import youtube
+
+    prefs, tab = _tab("gta6")
+    (tmp_path / "w.mp4").write_bytes(b"x")
+    path = tmp_path / "war_shorts.json"
+    youtube.Manifest(path, game="wardogs", shorts=[youtube.Short(file="w.mp4", title="Ace")]).save()
+    tab.open_manifest(path)
+    assert tab.posted_label.text().startswith("WARDOGS ACE #wardogs")
+    prefs.set("youtube/wardogs/pattern", "$TITLE $PREFIX")
+    tab.apply_defaults()                                   # what Settings does after an edit
+    assert tab.posted_label.text() == "ACE WARDOGS"
+    resource = youtube.body(tab.manifest.shorts[0], tab.defaults, tab.defaults.tags)
+    assert resource["snippet"]["title"] == "ACE WARDOGS"
 
 
 def _open(tab, tmp_path, count=2):
@@ -156,19 +190,15 @@ def test_a_new_render_opens_on_its_reel(app, ini, tmp_path):
     assert tab.table.currentRow() == 2 and tab._shown_row == 2
 
 
-def test_the_game_description_is_kept_per_game_and_replaces_the_ai_one(app, ini):
+def test_a_reel_starts_with_its_games_description_or_none(app, ini):
     from src import steps
 
-    prefs, tab = _tab("gta6")
-    tab.game_description_edit.setPlainText("Follow for more GTA 6!")
-    tab.set_game("wardogs")
-    assert tab.game_description_edit.toPlainText() == ""
-    tab.game_description_edit.setPlainText("WarDogs gameplay.")
-    ai = {"description": "The AI's words"}
-    assert steps.start_description(prefs, "wardogs", ai) == "WarDogs gameplay."
-    assert steps.start_description(prefs, "gta6", ai) == "Follow for more GTA 6!"
-    assert steps.start_description(prefs, "other", ai) == "The AI's words"      # no game text: the AI's
-    assert steps.start_description(None, "gta6", ai) == "The AI's words"
+    prefs, posts = _posts("gta6")
+    posts.description_edit.setPlainText("Follow for more GTA 6!")
+    assert steps.start_description(prefs, "gta6") == "Follow for more GTA 6!"
+    assert steps.start_description(prefs, "wardogs") == ""
+    assert steps.start_description(prefs, "") == "Follow for more GTA 6!"      # no game recorded: the default one
+    assert steps.start_description(None, "gta6") == ""
 
 
 def test_a_draft_survives_the_list_being_reloaded_and_a_rerender(app, ini, tmp_path):

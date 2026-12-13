@@ -57,6 +57,9 @@ RETRIES = 6
 TITLE_MAX, DESCRIPTION_MAX, TAGS_MAX = 100, 5000, 500   # characters, UTF-8 bytes, characters
 MIN_LEAD = timedelta(minutes=15)   # a publish time closer than this may have passed by the time the upload ends
 
+DEFAULT_PATTERN = "$PREFIX $TITLE $TAGS"      # how a title is posted (Settings, per game)
+_VARIABLE = re.compile(r"\$(PREFIX|TITLE|TAGS)\b")
+
 
 def studio_url(video_id: str) -> str:
     return f"https://studio.youtube.com/video/{video_id}/edit"
@@ -73,9 +76,9 @@ class Defaults:
     made_for_kids: bool = False
     altered_content: bool = False
     publish_time: time = time(18, 0)
-    description_footer: str = ""      # appended to every description (hashtags), after a blank line
     title_prefix: str = ""            # put before every title, e.g. "[GTAVI]"
     title_uppercase: bool = False     # the short's own title in capitals (hashtags stay as they are)
+    title_pattern: str = "$PREFIX $TITLE $TAGS"
 
     @classmethod
     def load(cls) -> "Defaults":
@@ -87,22 +90,22 @@ class Defaults:
                    game_title=raw.get("game_title", ""), made_for_kids=bool(raw.get("made_for_kids", False)),
                    altered_content=bool(raw.get("altered_content", False)),
                    publish_time=parse_time(raw.get("publish_time", "18:00")) or time(18, 0),
-                   description_footer=re.sub(r"[<>]", "", str(raw.get("description_footer") or "")).strip(),
                    title_prefix=re.sub(r"[<>]", "", str(raw.get("title_prefix") or "")).strip(),
-                   title_uppercase=bool(raw.get("title_uppercase", False)))
+                   title_uppercase=bool(raw.get("title_uppercase", False)),
+                   title_pattern=str(raw.get("title_pattern") or DEFAULT_PATTERN))
 
 
-def template_defaults(game_id: str) -> dict[str, str]:
-    """The starting tags, title prefix, description footer and description of a game: gta6 from the top of
-    config/youtube.json, another game from its entry under "games", else empty."""
+def template_defaults(game_id: str) -> dict:
+    """The starting "Youtube posts" settings of a game: gta6 from the top of config/youtube.json, another game
+    from its entry under "games", else empty. The pattern and the capitals start the same for every game."""
     try:
         raw = config.load("youtube")
     except (OSError, ValueError):
         raw = {}
-    if game_id != "gta6":
-        raw = raw.get("games", {}).get(game_id, {})
-    return {"tags": ",".join(raw.get("tags", [])), "prefix": str(raw.get("title_prefix") or ""),
-            "footer": str(raw.get("description_footer") or ""), "description": str(raw.get("description") or "")}
+    own = raw if game_id == "gta6" else raw.get("games", {}).get(game_id, {})
+    return {"pattern": str(raw.get("title_pattern") or DEFAULT_PATTERN), "prefix": str(own.get("title_prefix") or ""),
+            "tags": ",".join(own.get("tags", [])), "description": str(own.get("description") or ""),
+            "upper": bool(raw.get("title_uppercase", False))}
 
 
 def parse_time(text: str) -> time | None:
@@ -335,43 +338,65 @@ def title_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def full_title(title: str, prefix: str = "", hashtags: list[str] = (), upper: bool = False) -> str:
-    """The title as posted: the prefix, the short's title (in capitals if asked), then as many hashtags
-    from `hashtags`, in order, as fit in 100 characters; one that does not fit is skipped and the
-    shorter ones after it are still tried. Hashtags already in the title are not repeated.
+def pattern_problem(pattern: str) -> str:
+    """What is wrong with a title pattern, or "" when nothing is."""
+    if "TITLE" not in _VARIABLE.findall(pattern):
+        return f"There is no $TITLE in the pattern, so {DEFAULT_PATTERN} is used."
+    unknown = [word for word in re.findall(r"\$\w+", pattern) if not _VARIABLE.fullmatch(word)]
+    return f"Unknown variable {', '.join(unknown)}: it is posted as typed." if unknown else ""
+
+
+def full_title(title: str, prefix: str = "", hashtags: list[str] = (), upper: bool = False,
+               pattern: str = DEFAULT_PATTERN) -> str:
+    """The title as posted: `pattern` with $PREFIX, $TITLE (the short's title, in capitals if asked) and
+    $TAGS filled in. $TAGS becomes as many hashtags from `hashtags`, in order, as fit in the 100
+    characters the rest leaves; one that does not fit is skipped and the shorter ones after it are still
+    tried. Hashtags already in the title are not repeated, nor is a prefix the title already starts with.
 
     "[GTAVI] I GOT A SURPRISE OUTSIDE THE STORE #gta6 #gtavi #gta #grandtheftauto #ps5 #gameplay"
     """
-    words = title.split()
+    words = title.replace("\0", "").split()
     if upper:                         # hashtags typed into the title keep their case
         words = [w if w.startswith("#") else w.upper() for w in words]
     text = " ".join(words)
-    prefix = prefix.strip()
-    if prefix and not text.upper().startswith(prefix.upper()):
-        text = f"{prefix} {text}".strip()
-    used = {word.lower() for word in text.split() if word.startswith("#")}
-    for tag in hashtags:
+    prefix = prefix.replace("\0", "").strip()
+    if prefix and text.upper().startswith(prefix.upper()):
+        prefix = ""
+    if "TITLE" not in _VARIABLE.findall(pattern):
+        pattern = DEFAULT_PATTERN
+    values = {"PREFIX": prefix, "TITLE": text, "TAGS": "\0"}       # \0 marks where the hashtags go
+    filled = _VARIABLE.sub(lambda m: values[m[1]], pattern.replace("\0", ""))
+
+    def with_tags(marks: list[str]) -> str:
+        first = filled.replace("\0", " ".join(marks), 1)
+        return " ".join(first.replace("\0", "").split())
+
+    marks: list[str] = []
+    used = {word.lower() for word in with_tags([]).split() if word.startswith("#")}
+    for tag in hashtags if "\0" in filled else ():
         mark = "#" + "".join(tag.split()).lstrip("#")
         if mark == "#" or mark.lower() in used:
             continue
-        if title_length(f"{text} {mark}") <= TITLE_MAX:
-            text = f"{text} {mark}"
+        if title_length(with_tags(marks + [mark])) <= TITLE_MAX:
+            marks.append(mark)
             used.add(mark.lower())
-    return text
+    return with_tags(marks)
 
 
 def problems(short: Short, file: Path, tags: list[str], now: datetime | None = None,
-             prefix: str = "", upper: bool = False) -> list[str]:
+             prefix: str = "", upper: bool = False, pattern: str = DEFAULT_PATTERN) -> list[str]:
     """Why this short cannot go up as it is; empty when it can. The title is measured with the
-    prefix (`prefix`, `upper` as in Defaults); the hashtags only fill what is left, so never block."""
+    pattern around it (`prefix`, `upper`, `pattern` as in Defaults); the hashtags only fill what is left,
+    so never block."""
     found = []
     if not file.is_file():
         found.append("video file not found")
     title = short.title.strip()
     if not title:
         found.append("no title")
-    elif title_length(full_title(title, prefix, [], upper)) > TITLE_MAX:
-        found.append(f"title longer than {TITLE_MAX} characters" + (f" with {prefix.strip()}" if prefix.strip() else ""))
+    elif title_length(full_title(title, prefix, [], upper, pattern)) > TITLE_MAX:
+        used = prefix.strip() if "$PREFIX" in pattern else ""
+        found.append(f"title longer than {TITLE_MAX} characters" + (f" with {used}" if used else ""))
     if _bytes(short.description) > DESCRIPTION_MAX:
         found.append(f"description longer than {DESCRIPTION_MAX} bytes")
     if any(c in short.title + short.description for c in "<>"):
@@ -390,28 +415,12 @@ def _bytes(text: str) -> int:
     return len(text.encode("utf-8"))
 
 
-def full_description(text: str, footer: str = "") -> str:
-    """The description as posted: the short's own text, then the footer after a blank line.
-
-    The footer is left out when the text already ends with it; the text is cut (never the footer) so
-    the whole stays within YouTube's 5000 bytes.
-    """
-    text, footer = text.strip(), footer.strip()
-    if not footer or text.endswith(footer):
-        return text
-    room = DESCRIPTION_MAX - _bytes(footer) - 2
-    if room < 0:
-        return text
-    if _bytes(text) > room:
-        text = text.encode("utf-8")[:room].decode("utf-8", "ignore").rstrip()
-    return f"{text}\n\n{footer}" if text else footer
-
-
 def body(short: Short, defaults: Defaults, tags: list[str]) -> dict:
     """The video resource for videos.insert: scheduled private, then public at publish_at."""
     return {
-        "snippet": {"title": full_title(short.title, defaults.title_prefix, tags, defaults.title_uppercase),
-                    "description": full_description(short.description, defaults.description_footer),
+        "snippet": {"title": full_title(short.title, defaults.title_prefix, tags, defaults.title_uppercase,
+                                        defaults.title_pattern),
+                    "description": short.description.strip(),
                     "tags": tags, "categoryId": defaults.category_id},
         "status": {"privacyStatus": "private", "publishAt": utc(short.when()),
                    "selfDeclaredMadeForKids": defaults.made_for_kids,

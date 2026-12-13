@@ -21,10 +21,10 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
 )
 
-from . import history, library, theme, video_io, youtube
+from . import games, history, library, theme, video_io, youtube
 from .gui import APP_NAME
 from .reel_player import ReelPlayer
-from .steps import JobRunner, Prefs, Step, _elastic, _flag, _primary
+from .steps import JobRunner, Prefs, Step, _elastic, _primary
 
 FIRST, FILE, TITLE, WHEN, STATUS = range(5)
 DAY_FORMAT = "ddd dd MMM yyyy"
@@ -45,9 +45,6 @@ class UploadTab(Step):
         self.prefs = prefs
         self.defaults = youtube.Defaults.load()
         self._file_defaults = self.defaults
-        prefs.register("youtube/upper", self.defaults.title_uppercase, _flag)
-        self.game: str = str(prefs.get("app/game") or "")   # "" = none chosen: the post template is empty
-        self.apply_defaults(refresh=False)
         prefs.register("youtube/manifest", "")
         prefs.register("youtube/time", self.defaults.publish_time.strftime("%H:%M"))
         prefs.register("youtube/last_day", "")          # the latest day a short was scheduled for, any batch
@@ -63,6 +60,8 @@ class UploadTab(Step):
         self._released = False                     # the player was emptied for a render and not refilled yet
         self._fps: dict[Path, float] = {}
         self._sign_in_cancel: video_io.Canceller | None = None
+        self._applied_game = ""                    # the game whose post settings self.defaults holds
+        self.apply_defaults(refresh=False)
         self.runner = JobRunner(self)
         self.runner.message.connect(self._message)
         self.runner.progress.connect(self._progress)
@@ -96,7 +95,7 @@ class UploadTab(Step):
         self.signout_button.clicked.connect(self._sign_out)
         settings_button = QPushButton("Settings…")
         settings_button.setIcon(theme.icon("fa6s.gear"))
-        settings_button.setToolTip("Account, tags, title prefix and footer: Settings")
+        settings_button.setToolTip("Account and Youtube posts: Settings")
         settings_button.clicked.connect(self.settings_requested.emit)
         header.row.addWidget(settings_button)
         right.addWidget(self.account_label)
@@ -145,17 +144,13 @@ class UploadTab(Step):
         title_row.addWidget(self.title_count)
         form.addRow("Title", title_row)
         self.posted_label = theme.muted(_elastic(QLabel()))
-        self.posted_label.setToolTip("The title as it is posted: the prefix, your title and as many hashtags "
-                                     "from Tags as fit in 100 characters (config/youtube.json)")
+        self.posted_label.setToolTip("The title as it is posted: the game's title pattern, with as many "
+                                     "hashtags as fit in 100 characters (Settings > Youtube posts)")
         form.addRow("Posted as", self.posted_label)
         self.description_edit = QPlainTextEdit()
         self.description_edit.setFixedHeight(72)
         self.description_edit.textChanged.connect(self._props_edited)
         form.addRow("Description", self.description_edit)
-        self.footer_label = theme.muted(_elastic(QLabel()))
-        self.footer_label.setToolTip("Added under every description (Settings)")
-        form.addRow("", self.footer_label)
-        self._show_footer()
         when_row = QHBoxLayout()
         self.day_edit = QDateEdit()
         self.day_edit.setCalendarPopup(True)
@@ -197,26 +192,6 @@ class UploadTab(Step):
         actions.addWidget(self.discard_button)
         box.addLayout(actions)
         right.addWidget(self.editor)
-
-        # the same for every short; shown in Settings
-        self.tags_edit = QLineEdit(self._template("tags"))
-        self.tags_edit.setToolTip("Comma-separated; 500 characters in all")
-        self.tags_edit.textChanged.connect(self._tags_edited)
-        self.prefix_edit = QLineEdit(self._template("prefix"))
-        self.prefix_edit.setToolTip("Put first in every title, e.g. [GTAVI]. Empty for none.")
-        self.prefix_edit.textChanged.connect(lambda t: self._template_edited("prefix", t))
-        self.footer_edit = QLineEdit(self._template("footer"))
-        self.footer_edit.setToolTip("Added under every description, e.g. #GTA6 #GTAVI #Shorts. Empty for none.")
-        self.footer_edit.textChanged.connect(lambda t: self._template_edited("footer", t))
-        self.game_description_edit = QPlainTextEdit(self._template("description"))
-        self.game_description_edit.setFixedHeight(80)
-        self.game_description_edit.setPlaceholderText("Empty: each reel keeps the description the AI wrote for it")
-        self.game_description_edit.setToolTip("The starting description of every reel of this game (a reel can still "
-                                              "be edited in Upload). Used when the reel is generated.")
-        self.game_description_edit.textChanged.connect(
-            lambda: self._template_edited("description", self.game_description_edit.toPlainText()))
-        for edit in (self.tags_edit, self.prefix_edit, self.footer_edit, self.game_description_edit):
-            edit.setEnabled(bool(self.game))
 
         self.bar = QProgressBar()
         self.bar.setMinimumHeight(20)
@@ -282,49 +257,27 @@ class UploadTab(Step):
         self._sign_in_cancel = None
         self._show_account("Sign-in cancelled")
 
+    def _game(self) -> str:
+        """The game the open list was made from; without one, the game picked in Analyze."""
+        made_from = self.manifest.game if self.manifest else ""
+        return games.get(made_from or str(self.prefs.get("app/game"))).id
+
     def apply_defaults(self, refresh: bool = True) -> None:
-        """The title prefix, capitals and description footer from Settings (over config/youtube.json)."""
-        clean = lambda text: re.sub(r"[<>]", "", str(text or "")).strip()
+        """Take the list's game's "Youtube posts" settings (over config/youtube.json)."""
+        clean = lambda text: re.sub(r"[<>]", "", text).strip()
+        self._applied_game = self._game()
+        post = self.prefs.post_settings(self._applied_game)
         self.defaults = dataclasses.replace(
-            self._file_defaults, title_prefix=clean(self._template("prefix")),
-            title_uppercase=bool(self.prefs.get("youtube/upper")),
-            description_footer=clean(self._template("footer")))
+            self._file_defaults, tags=youtube.split_tags(post["tags"]), title_prefix=clean(post["prefix"]),
+            title_uppercase=post["upper"], title_pattern=clean(post["pattern"]) or youtube.DEFAULT_PATTERN)
         if refresh:
-            self._show_footer()
             for row in range(self.table.rowCount()):
                 self._show_short(row)
             self._count_title()
             self._refresh_go()
 
-    # -- the post template (tags, title prefix, description footer): one set per game, "" without a game
-
-    def _template(self, field: str) -> str:
-        return self.prefs.post_field(self.game, field)
-
-    def _template_edited(self, field: str, text: str) -> None:
-        if self.game:
-            self._template(field)         # (registers the slot)
-            self.prefs.set(f"youtube/{self.game}/{field}", text)
-        self.apply_defaults()
-
-    def set_game(self, game: str | None) -> None:
-        """The game chosen in Analyze changed: show that game's tags, prefix and footer."""
-        self.game = str(game or "")
-        for edit, field in ((self.tags_edit, "tags"), (self.prefix_edit, "prefix"), (self.footer_edit, "footer")):
-            edit.setEnabled(bool(self.game))
-            edit.setText(self._template(field))
-        self.game_description_edit.setEnabled(bool(self.game))
-        if self.game_description_edit.toPlainText() != self._template("description"):
-            self.game_description_edit.setPlainText(self._template("description"))
-        self.apply_defaults()
-
     def refresh_account(self) -> None:
         self._show_account()
-
-    def _show_footer(self) -> None:
-        footer = self.defaults.description_footer
-        self.footer_label.setText(f"+ {footer}" if footer else "")
-        self.footer_label.setVisible(bool(footer))
 
     def _show_account(self, problem: str = "") -> None:
         if not youtube.has_client():
@@ -469,6 +422,7 @@ class UploadTab(Step):
             QMessageBox.warning(self, APP_NAME, f"Could not read {path.name}:\n{error}")
             return
         self.manifest = manifest
+        self.apply_defaults(refresh=False)             # its game's
         self.manifest_edit.setText(str(manifest.path))
         self.prefs.set("youtube/manifest", str(manifest.path))
         self.player.clear("Pick a short")
@@ -674,32 +628,18 @@ class UploadTab(Step):
 
     def _problems(self, short: youtube.Short) -> list[str]:
         d = self.defaults
-        return youtube.problems(short, self.manifest.file(short), self._tags(),
-                                prefix=d.title_prefix, upper=d.title_uppercase)
+        return youtube.problems(short, self.manifest.file(short), d.tags,
+                                prefix=d.title_prefix, upper=d.title_uppercase, pattern=d.title_pattern)
 
     def _count_title(self) -> None:
         """The counter is the title with its prefix (what must fit); the line under it is what is posted."""
         d, title = self.defaults, self.title_edit.text()
-        n = youtube.title_length(youtube.full_title(title, d.title_prefix, [], d.title_uppercase)) if title.strip() else 0
+        n = youtube.title_length(youtube.full_title(title, d.title_prefix, [], d.title_uppercase,
+                                                    d.title_pattern)) if title.strip() else 0
         self.title_count.setText(f"{n}/{youtube.TITLE_MAX}")
         self.title_count.setStyleSheet(f"color: {theme.DANGER_HOVER};" if n > youtube.TITLE_MAX else "")
-        self.posted_label.setText(youtube.full_title(title, d.title_prefix, self._tags(), d.title_uppercase)
+        self.posted_label.setText(youtube.full_title(title, d.title_prefix, d.tags, d.title_uppercase, d.title_pattern)
                                   if title.strip() else "")
-
-    def _tags(self) -> list[str]:
-        return youtube.split_tags(self.tags_edit.text())
-
-    def _tags_edited(self, text: str) -> None:
-        if self.game:
-            self._template("tags")
-            self.prefs.set(f"youtube/{self.game}/tags", text)
-        length = youtube.tags_length(self._tags())
-        self.tags_edit.setStyleSheet(f"color: {theme.DANGER_HOVER};" if length > youtube.TAGS_MAX else "")
-        self.tags_edit.setToolTip(f"Comma-separated · {length}/{youtube.TAGS_MAX} characters")
-        for row in range(self.table.rowCount()):
-            self._show_short(row)
-        self._count_title()
-        self._refresh_go()
 
     def _locate(self) -> None:
         short = self._short(self.table.currentRow())
@@ -724,6 +664,8 @@ class UploadTab(Step):
         except OSError as error:
             self.status.setText(f"⚠ Could not save {self.manifest.path.name}: {error}")
             return False
+        if self._game() != self._applied_game:        # Create rendered the recording again as another game
+            self.apply_defaults()
         # More shorts than rows: Create rendered more since this list was read (perhaps merged in
         # while an upload ran, when the table could not be refilled).
         if (added or self.table.rowCount() < len(self.manifest.shorts)) and not self.runner.busy():
@@ -769,10 +711,6 @@ class UploadTab(Step):
         self.go_button.setText(f"Upload {n} short{'s' if n != 1 else ''}" if n else "Upload")
         self.go_button.setEnabled(n > 0 and not self.runner.busy())
 
-    def _defaults_now(self) -> youtube.Defaults:
-        d = self.defaults
-        return dataclasses.replace(d, tags=self._tags())
-
     def _upload(self) -> None:
         rows = self._to_upload()
         if self.manifest is None or not rows:
@@ -780,7 +718,7 @@ class UploadTab(Step):
         if not self._settle_draft(self._shown_row):      # what the editor shows is what goes up
             return
         self._save_now()
-        tags, defaults = self._tags(), self._defaults_now()
+        defaults = self.defaults
         blocked = []
         for row in rows:
             short = self.manifest.shorts[row]
@@ -799,7 +737,7 @@ class UploadTab(Step):
                 return
 
         items = [(row, self.manifest.file(self.manifest.shorts[row]),
-                  youtube.body(self.manifest.shorts[row], defaults, tags), self.manifest.shorts[row].title)
+                  youtube.body(self.manifest.shorts[row], defaults, defaults.tags), self.manifest.shorts[row].title)
                  for row in rows]
         sizes = [path.stat().st_size for _row, path, _body, _title in items]
         total_kb = max(sum(sizes) // 1024, 1)
@@ -889,7 +827,6 @@ class UploadTab(Step):
         self.go_button.setVisible(not on)
         for widget in (self.open_button, self.table, self.locate_button):
             widget.setEnabled(not on)
-        self.tags_edit.setEnabled(not on and bool(self.game))
         self._show_account()
         self._refresh_go()
         self._row_changed(self.table.currentRow())

@@ -70,10 +70,9 @@ def _typed_title(clip, edits: dict) -> str:
     return (typed.title or "") if typed else ""
 
 
-def start_description(prefs, game: str, ai: dict | None) -> str:
-    """A reel's starting description: the game's own (Settings) when it has one, else the AI's."""
-    own = prefs.post_field(game, "description").strip() if prefs is not None else ""
-    return own or (ai or {}).get("description", "")
+def start_description(prefs, game: str) -> str:
+    """A reel's starting description: the game's (Settings > Youtube posts), empty when it has none."""
+    return prefs.post_settings(game)["description"].strip() if prefs is not None else ""
 
 
 def upload_title(clip, edits: dict) -> str:
@@ -119,6 +118,13 @@ class Prefs:
         self.register("framing/cam_rect", "")    # "x,y,w,h" normalized; "" = the game's default
         self.register("framing/game_rect", "")
         self.register("reels/templates", "")     # an older build's per-game styles (reel_elements.game_styles)
+        # How each game's reels are posted. All registered here: save() keeps only registered keys.
+        for game in games.all_games():
+            for field, value in youtube.template_defaults(game.id).items():
+                # An older build had one set for every game (it became gta6's) and one capitals switch.
+                legacy = ("youtube/upper" if field == "upper" else
+                          f"youtube/{field}" if game.id == "gta6" and field in ("tags", "prefix") else None)
+                self.register(f"youtube/{game.id}/{field}", value, _flag if field == "upper" else str, legacy)
 
     def register(self, key: str, default, cast=str, legacy: str | None = None) -> None:
         self.defaults[key] = default
@@ -133,18 +139,11 @@ class Prefs:
     def get(self, key: str):
         return self.values[key]
 
-    def post_field(self, game: str, field: str) -> str:
-        """A per-game YouTube post setting: "tags", "prefix", "footer" or "description". "" without a game.
-
-        The first read registers the slot, so it starts from config/youtube.json and is kept in the .ini
-        only when changed. The first build had one global set (no game in the key): it became the gta6 set."""
-        if not game:
-            return ""
-        key = f"youtube/{game}/{field}"
-        if key not in self.values:
-            self.register(key, youtube.template_defaults(game)[field],
-                          legacy=f"youtube/{field}" if game == "gta6" and field != "description" else None)
-        return str(self.get(key))
+    def post_settings(self, game: str) -> dict:
+        """A game's "Youtube posts" settings: "pattern", "prefix", "tags", "description" and "upper".
+        No game means the default one, and an unknown id "other" (games.get)."""
+        game = games.get(game).id
+        return {field: self.get(f"youtube/{game}/{field}") for field in youtube.template_defaults(game)}
 
     def set(self, key: str, value) -> None:
         self.values[key] = value
@@ -2105,7 +2104,7 @@ class ShortsStep(Step):
             lines.append(path.name)
             if title:
                 lines.append(f"  Title: {title}")
-            description = start_description(getattr(self, "prefs", None), self.analysis.game, ai)
+            description = start_description(getattr(self, "prefs", None), self.analysis.game)
             if description:
                 lines.append(f"  Description: {description}")
             lines.append("")
@@ -2117,7 +2116,7 @@ class ShortsStep(Step):
         # The same, as the manifest Upload posts from.
         from . import youtube
 
-        rendered = [(self.rendered[c[:2]], c[0], c[1], upload_title(c, edits), start_description(getattr(self, "prefs", None), self.analysis.game, c[4] or {}))
+        rendered = [(self.rendered[c[:2]], c[0], c[1], upload_title(c, edits), start_description(getattr(self, "prefs", None), self.analysis.game))
                     for c in self.clips if c[:2] in self.rendered]
         typed = {self.rendered[c[:2]].name for c in self.clips if c[:2] in self.rendered and _typed_title(c, edits)}
         try:   # in the folder of the latest render: the one manifest() hands Upload

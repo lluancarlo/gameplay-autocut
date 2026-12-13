@@ -55,7 +55,7 @@ The window has two sections. **Creation** takes a recording to finished reels, s
 
 **Settings** (the gear at the bottom left, or Ctrl+,) holds what you set once: the language and minimum AI score, the folder
 the reels are saved to, the YouTube account (client file, Connect, Sign out), and how titles and
-descriptions are posted (tags, title prefix, capitals, a description that starts every reel of the game, description footer). **Exit** in the same menu (Ctrl+Q) quits.
+descriptions are posted, per game (**Youtube posts**: title pattern, prefix, tags, description, capitals). **Exit** in the same menu (Ctrl+Q) quits.
 
 Your voice is detected automatically, whether it is on its own audio track or
 mixed with the game. Say **"clipar agora"** while playing and the moment you just
@@ -111,12 +111,14 @@ Both files are kept in `cache\account\`. Never share or commit them.
   a day needs. It resets at midnight Pacific time.
 - The API cannot set the **game title** (the game shown under a Gaming video): set it
   in YouTube Studio.
-- Titles are posted as `[GTAVI] YOUR TITLE IN CAPITALS #gta6 #gtavi …`: the prefix,
-  the title, then as many hashtags from the tags as fit in 100 characters
-  (`title_prefix` and `title_uppercase`, also in Settings). The page shows the result under the title.
+- **Settings → Youtube posts** is set per game. A title is posted as its **title pattern**, by default
+  `$PREFIX $TITLE $TAGS`: the prefix (`GTA6`, `WARDOGS`), the title typed in Upload, then as many
+  hashtags from the tags as fit in 100 characters. Upload shows the result under the title, and uses
+  the settings of the game the reels were made from.
+- The **description** there is what every reel of that game starts with in Upload (empty: it starts
+  empty). It applies to reels generated afterwards.
 - Default tags, category, publish time, the made-for-kids and altered-content
-  answers, and a hashtag line added under every description (`description_footer`)
-  live in `config/youtube.json`.
+  answers live in `config/youtube.json`.
 
 ## Channel reports
 

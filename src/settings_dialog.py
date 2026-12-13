@@ -8,10 +8,11 @@ made; there is nothing to confirm. The dialog is built once and shown again, so 
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
+    QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
 )
 
-from . import games, theme
+from . import theme
+from .post_settings import PostSettings
 from .steps import AnalyzeTab, Prefs, ShortsStep
 from .upload_tab import UploadTab
 
@@ -21,6 +22,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setMinimumWidth(620)
+        self.prefs = prefs
         self.upload = upload
         layout = QVBoxLayout(self)
 
@@ -44,37 +46,15 @@ class SettingsDialog(QDialog):
             row.addWidget(button)
         layout.addWidget(box)
 
-        self.posts_box = box = theme.Card("YouTube posts")
-        form = QFormLayout()
-        box.body.addLayout(form)
-        form.addRow("Tags", upload.tags_edit)
-        self.prefix = upload.prefix_edit
-        form.addRow("Title prefix", self.prefix)
-        self.upper = QCheckBox("Write the short's title in CAPITALS (hashtags stay as they are)")
-        self.upper.setChecked(bool(prefs.get("youtube/upper")))
-        self.upper.toggled.connect(lambda on: self._set(prefs, "youtube/upper", on))
-        form.addRow("", self.upper)
-        self.footer = upload.footer_edit
-        form.addRow("Description footer", self.footer)
-        self.game_description = upload.game_description_edit
-        form.addRow("Description", self.game_description)
-        note = QLabel("Titles are posted as: prefix, your title, then as many hashtags from the tags as fit in 100 characters. "
-                      "Description: the same text starts every reel of this game (empty: the AI's own); the footer follows it.")
-        note.setWordWrap(True)
-        theme.muted(note)
-        form.addRow("", note)
-        layout.addWidget(box)
+        self.posts = PostSettings(prefs)
+        self.posts.changed.connect(upload.apply_defaults)
+        layout.addWidget(self.posts)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _set(self, prefs: Prefs, key: str, value) -> None:
-        prefs.set(key, value)
-        self.upload.apply_defaults()
-
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.upload.refresh_account()
-        game = games.get(self.upload.game).name if self.upload.game else ""
-        self.posts_box.title_label.setText(f"YouTube posts · {game}" if game else "YouTube posts (pick a game in Analyze)")
+        self.posts.show_game(str(self.prefs.get("app/game")))     # opens on the game picked in Analyze

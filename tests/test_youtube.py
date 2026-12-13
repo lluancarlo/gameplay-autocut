@@ -163,34 +163,21 @@ def test_body_is_a_private_scheduled_gaming_upload():
                    "selfDeclaredMadeForKids": False, "containsSyntheticMedia": False}}
 
 
-def test_body_appends_the_footer_within_5000_bytes():
-    defaults = Defaults(tags=[], description_footer="#GTA6 #GTAVI #Shorts")
-    short = Short("a.mp4", "T", "Desc", publish_at="2026-12-05T18:00")
-    assert youtube.body(short, defaults, [])["snippet"]["description"] == "Desc\n\n#GTA6 #GTAVI #Shorts"
-    short.description = "Desc\n\n#GTA6 #GTAVI #Shorts"                  # already there: not twice
-    assert youtube.body(short, defaults, [])["snippet"]["description"] == short.description
-    short.description = ""
-    assert youtube.body(short, defaults, [])["snippet"]["description"] == "#GTA6 #GTAVI #Shorts"
-    short.description = "é" * 3000                                       # 6000 bytes: cut, footer kept
-    text = youtube.body(short, defaults, [])["snippet"]["description"]
-    assert len(text.encode("utf-8")) <= 5000 and text.endswith("\n\n#GTA6 #GTAVI #Shorts")
-
-
 def test_defaults_load_reads_the_config(monkeypatch):
     monkeypatch.setattr(youtube.config, "load", lambda name: {
         "tags": ["gta6"], "made_for_kids": False, "publish_time": "nonsense",
-        "description_footer": " #GTA6 <b> "})
+        "title_prefix": " [GTA<6>] "})
     defaults = Defaults.load()
-    assert (defaults.tags, defaults.publish_time, defaults.description_footer) == (["gta6"], time(18, 0),
-                                                                                   "#GTA6 b")
+    assert (defaults.tags, defaults.publish_time, defaults.title_prefix) == (["gta6"], time(18, 0), "[GTA6]")
+    assert defaults.title_pattern == youtube.DEFAULT_PATTERN
     assert defaults.category_id == "20" and defaults.altered_content is False
 
 
 def test_the_shipped_config_loads():
     defaults = Defaults.load()
-    assert defaults.tags == TAGS and defaults.publish_time == time(18, 0) and defaults.category_id == "20"
+    assert defaults.tags == ["gta6", "gameplay", "moments"] and defaults.publish_time == time(18, 0) and defaults.category_id == "20"
     assert not defaults.made_for_kids and not defaults.altered_content
-    assert defaults.title_prefix == "[GTAVI]" and defaults.title_uppercase
+    assert defaults.title_prefix == "GTA6" and defaults.title_uppercase
 
 
 # --------------------------------------------------------------------------- errors
@@ -532,3 +519,24 @@ def test_body_posts_the_formatted_title():
     defaults = Defaults(tags=TAGS, title_prefix="[GTAVI]", title_uppercase=True)
     short = Short("a.mp4", "Red car chase 🚗", "Desc", publish_at="2026-12-05T18:00")
     assert youtube.body(short, defaults, TAGS)["snippet"]["title"].startswith("[GTAVI] RED CAR CHASE 🚗 #gta6 #gtavi")
+
+
+def test_the_title_follows_the_pattern():
+    title = lambda pattern, **kw: youtube.full_title("Big jump", "[GTAVI]", ["gta6", "ps5"], pattern=pattern, **kw)
+    assert title("$PREFIX $TITLE $TAGS") == "[GTAVI] Big jump #gta6 #ps5"
+    assert title("$TITLE | $PREFIX") == "Big jump | [GTAVI]"                  # no $TAGS: no hashtags
+    assert title("$TAGS $TITLE", upper=True) == "#gta6 #ps5 BIG JUMP"
+    assert title("$PREFIX $TAGS") == title(youtube.DEFAULT_PATTERN)           # no $TITLE: the default
+    assert youtube.full_title("Cost $TAGS", "", ["a"]) == "Cost $TAGS #a"     # typed text is not replaced
+    assert youtube.full_title("Jump", "", ["a"]) == "Jump #a"                 # empty prefix: no double space
+
+
+def test_the_hashtags_only_take_the_room_the_rest_of_the_pattern_leaves():
+    title = youtube.full_title("x" * 80, "", ["a" * 30, "bb"], pattern="$TAGS $TITLE by me")
+    assert title == "#bb " + "x" * 80 + " by me" and youtube.title_length(title) <= youtube.TITLE_MAX
+
+
+def test_pattern_problems():
+    assert youtube.pattern_problem("$PREFIX $TITLE $TAGS") == ""
+    assert "$TITLE" in youtube.pattern_problem("$PREFIX $TAGS")
+    assert "$TITLES" in youtube.pattern_problem("$TITLE $TITLES")

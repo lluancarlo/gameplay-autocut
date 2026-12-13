@@ -298,7 +298,7 @@ class MainWindow(QMainWindow):
 
         self.upload_tab = UploadTab(self.prefs)
         self.channel_tab = ChannelTab(self.prefs)
-        self.analyze_tab.game_combo.currentIndexChanged.connect(lambda _i: self.upload_tab.set_game(self.prefs.get("app/game")))
+        self.analyze_tab.game_combo.currentIndexChanged.connect(lambda _i: self.upload_tab.apply_defaults())
         self.steps = (self.analyze_tab, self.clips_tab, self.select_tab, self.shorts_tab, self.upload_tab,
                       self.channel_tab)
         pages = [(self.analyze_tab, "1  Analyze", "fa6s.magnifying-glass", "Choose a recording and find its clips"),
