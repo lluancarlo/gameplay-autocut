@@ -6,7 +6,7 @@ the coach (coach_card.py) runs only when Analyze is pressed. It needs no recordi
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen, QPolygonF
@@ -39,6 +39,8 @@ COLUMNS = (
     ("Hours", lambda v: v.minutes / 60, lambda n: f"{n:,.1f}", "Watch time"),
 )
 COACH, PUBLISHED = 1, 2
+LIVE_COLUMNS = ("Title", "Coach", "Published", "Views", "Comments")     # what a live count can fill
+LIVE_TIP = "Live count: Analytics has nothing for this video yet. Its other numbers arrive in 2–3 days."
 EXTRA = tuple(i for i, c in enumerate(COLUMNS) if c[0] in ("Avg time", "Shares", "Comments", "Subs lost"))
 # (heading, value) of the figures above the table
 TILES = (
@@ -396,11 +398,25 @@ class ChannelTab(Step):
         self.status.setText(f"⚠ {error}")
         self.status.setToolTip(error)
 
-    def _videos(self) -> list[channel.Video]:
+    def _of_kind(self) -> list[channel.Video]:
         if self.report is None:
             return []
         kind = self.kind_combo.currentData()
         return [v for v in self.report.videos if not kind or v.short == (kind == "short")]
+
+    def _videos(self) -> list[channel.Video]:
+        """What the table and the CSV show: public videos alone ("" is a report saved before privacy was)."""
+        return [v for v in self._of_kind() if v.privacy in ("public", "")]
+
+    def _hidden(self) -> str:
+        """The videos left out of the table, by kind: "2 scheduled, 1 private"."""
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        counts: dict[str, int] = {}
+        for v in self._of_kind():
+            if v.privacy not in ("public", ""):
+                name = "scheduled" if v.privacy == "private" and v.published_at > now else v.privacy
+                counts[name] = counts.get(name, 0) + 1
+        return ", ".join(f"{n} {name}" for name, n in counts.items())
 
     def _show(self) -> None:
         videos = self._videos()
@@ -420,9 +436,13 @@ class ChannelTab(Step):
         for row, video in enumerate(videos):
             for column, (_heading, value, text, _tip) in enumerate(COLUMNS):
                 item = _Cell(value(video), video.published if column == PUBLISHED else text(value(video)))
+                if video.live and COLUMNS[column][0] not in LIVE_COLUMNS:
+                    item.setText("—")                 # YouTube's full numbers are not there yet
+                if video.live:
+                    item.setToolTip(LIVE_TIP)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, video.video_id)
-                    item.setToolTip(video.title)
+                    item.setToolTip(video.title + (f"\n{LIVE_TIP}" if video.live else ""))
                 self.table.setItem(row, column, item)
         self.table.setSortingEnabled(True)
         for row in range(self.table.rowCount()):
@@ -441,7 +461,9 @@ class ChannelTab(Step):
             figure.setText(value(totals))
         start, end = (f"{d:%d %b}" for d in (self.report.start, self.report.end))
         span = f"All time to {end}" if self.report.all_time else f"{start} – {end}"
-        self.status.setText(f"{span} · {len(videos)} videos · YouTube's numbers run 2–3 days behind.")
+        hidden = self._hidden()
+        hidden = f" ({hidden} not shown: see Upload)" if hidden else ""
+        self.status.setText(f"{span} · {len(videos)} public videos{hidden} · YouTube's numbers run 2–3 days behind.")
         self.status.setToolTip(self.status.text())
 
     # -- one video's retention

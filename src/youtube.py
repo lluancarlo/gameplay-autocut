@@ -147,6 +147,8 @@ class Short:
     skip: bool = False                # unticked in Upload: kept, not sent
     thumbnail: str = ""               # the address of its picture, as YouTube last said
     vertical: bool = False            # short enough to be a Short, going by YouTube's duration
+    event: str = ""                   # what the AI review saw in the cut ("chase", "crash"...)
+    ai_score: int | None = None       # and the 0-10 it gave it
 
     @property
     def key(self) -> str:
@@ -296,6 +298,7 @@ class VideoList:
                     continue
                 if keep_cuts and ours is not None and theirs.start is not None:
                     ours.start, ours.end = theirs.start, theirs.end     # Create rendered it again
+                    ours.event, ours.ai_score = theirs.event, theirs.ai_score
                 if ours is None:
                     self.shorts.append(theirs)
                     mine[theirs.key] = theirs
@@ -391,12 +394,12 @@ def _write_atomic(path: Path, text: str) -> None:
 
 
 def record_render(game: str, made: list[tuple[Path, float, float, str, str]],
-                  retitled: set[str] = frozenset()) -> None:
+                  retitled: set[str] = frozenset(), reviews: dict[Path, dict] | None = None) -> None:
     """Create rendered these (file, start, end, title, description): add them to the video list.
 
     A file already listed keeps its edited title, description, date and upload; only its cut is
     refreshed -- except the title of a file named in `retitled` (its Title text was typed in Create: the
-    newer word). Shorts listed before and not rendered now stay.
+    newer word). Shorts listed before and not rendered now stay. `reviews`: the AI review by file.
     """
     videos = VideoList.load()
     listed = {s.key: s for s in videos.shorts}
@@ -408,6 +411,8 @@ def record_render(game: str, made: list[tuple[Path, float, float, str, str]],
             short = listed[key] = Short(file=key, title=title, description=description, rendered_as=key)
             videos.shorts.append(short)
         short.start, short.end, short.game = round(start, 2), round(end, 2), game
+        review = (reviews or {}).get(file) or {}
+        short.event, short.ai_score = str(review.get("event") or ""), review.get("score")
         if file.name in retitled and not short.uploaded:
             short.title = title
     videos.save()
@@ -678,7 +683,7 @@ def videos_by_id(get, ids: list[str]) -> list[dict]:
     """videos.list for any number of ids (it takes 50 a call); unknown and deleted ones are left out."""
     found: list[dict] = []
     for first in range(0, len(ids), 50):
-        found += get(f"{API_URL}/videos", {"part": "snippet,status,contentDetails",
+        found += get(f"{API_URL}/videos", {"part": "snippet,status,contentDetails,statistics",
                                            "id": ",".join(ids[first:first + 50])}).get("items", [])
     return found
 

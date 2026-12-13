@@ -62,6 +62,7 @@ class Video(Stats):
     length: float = 0.0       # seconds
     privacy: str = ""
     description: str = ""
+    live: bool = False        # Analytics had nothing yet: views, likes and comments are the live counts
 
 
 @dataclass
@@ -147,8 +148,19 @@ def fetch(creds, days: int, log: Callable[[str], None] = lambda _m: None,
                             published_at=published, short=short, length=length, privacy=privacy,
                             description=snippet.get("description") or "",
                             **_numbers(row or {})))
+        if not videos[-1].views and (not days or published[:10] >= start.isoformat()):
+            _live(videos[-1], item.get("statistics", {}))
     videos.sort(key=lambda v: (v.views, v.published_at), reverse=True)
     return Report(start, end, totals, shorts, videos, long, not days, metrics == BASE_METRICS)
+
+
+def _live(video: Video, statistics: dict) -> None:
+    """Analytics runs days behind: a video published inside the period, with nothing there yet, takes the
+    live counts of the Data API. All of them fall in the period, as the video is younger than it."""
+    views = int(statistics.get("viewCount") or 0)
+    if views:
+        video.views, video.live = views, True
+        video.likes, video.comments = int(statistics.get("likeCount") or 0), int(statistics.get("commentCount") or 0)
 
 
 def _per_video(ask, query: dict, ids: list[str]) -> tuple[dict[str, dict], set[str] | None]:
@@ -211,10 +223,11 @@ def write_csv(path: Path, videos: list[Video]) -> None:
         out.writerow(["Video id", "Title", "Published", "Short", "Views", "Engaged views", "Stayed % (approx)",
                       "Average % viewed", "Minutes watched", "Likes", "Likes per 1000 engaged",
                       "Subscribers gained", "Subscribers per 1000 engaged", "Length (s)", "Average view (s)",
-                      "Shares", "Comments", "Subscribers lost"])
+                      "Shares", "Comments", "Subscribers lost", "Live count"])
         for v in videos:
             title = "'" + v.title if v.title.startswith(("=", "+", "-", "@")) else v.title   # not a formula
             out.writerow([v.video_id, title, v.published, "yes" if v.short else "no", v.views, v.engaged,
                           round(v.stayed, 1), round(v.percent, 1), round(v.minutes), v.likes,
                           round(v.likes_per_1000, 1), v.subscribers, round(v.subscribers_per_1000, 2),
-                          round(v.length), round(v.duration, 1), v.shares, v.comments, v.lost])
+                          round(v.length), round(v.duration, 1), v.shares, v.comments, v.lost,
+                          "yes" if v.live else "no"])

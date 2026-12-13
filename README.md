@@ -60,7 +60,7 @@ The window has two sections. **Creation** takes a recording to finished reels, s
 
 ### Channel
 
-- **Report**: always open. Press **Refresh** to see the numbers of every video on your channel
+- **Report**: always open. Press **Refresh** to see the numbers of every public video on your channel
   for the last 7, 28 or 90 days or all time, see where viewers leave each one, and export a CSV
   (see [Channel reports](#channel-reports)).
 - **Upload**: one list of the reels still to upload and every video on your channel. It plays a
@@ -149,7 +149,12 @@ Both files are kept in `cache\account\`. Never share or commit them.
 ## Channel reports
 
 The last numbers read stay on screen the next time you open the app. You get totals and a table of
-every video on your channel, filtered by **All videos**, **Shorts** or **Long videos**.
+every public video on your channel, filtered by **All videos**, **Shorts** or **Long videos**.
+Scheduled, private and unlisted videos are left out (the line under the table counts them; Upload
+lists them).
+A video published inside the period that YouTube's reports do not have yet (they run 2–3 days
+behind) shows its live views and comments, as in Studio; its other columns show — until the reports
+catch up, and the coach leaves it out until then.
 The ★ columns are the ones worth improving: how many stayed, average percentage viewed,
 likes and subscribers per 1,000 engaged views. "Stayed" is engaged views ÷ views, a rough
 stand-in for Studio's "Stayed to watch", which the API does not provide. YouTube's numbers
@@ -180,6 +185,20 @@ hashtags, length, publish day and hour, numbers, retention and where the views c
 sees a video or hears its audio, so it can say where people leave but not what was on screen, and
 it can be wrong. Without the model you still get the scores and a standard tip. If Refresh says the
 sign-in does not include reports, press **Reconnect** in Settings.
+
+## Storage
+
+Everything the app makes is in its `cache` folder. So that it does not grow for ever, when the app
+starts it removes:
+
+- the picture and sound index of a recording not used for 30 days (analyzing it again makes it
+  anew, which takes longer; cuts and AI reviews stay)
+- reels that YouTube has shown as public for 14 days (Upload then shows their thumbnail)
+- analyses left by an older version, and half-downloaded files
+
+Over the limit for recordings (2 GB), younger indexes go too, the oldest first. Reels not yet
+public, your cuts, settings, sign-in and list of uploads are never removed. **Settings > Storage**
+shows what is used, sets the limit or turns the clean-up off, and has **Clean now**.
 
 ## Run from source
 

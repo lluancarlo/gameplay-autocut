@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .post_settings import PostSettings
 from .steps import AnalyzeTab, Prefs, ShortsStep
+from .storage_panel import StoragePanel
 from .upload_tab import UploadTab
 
 
@@ -50,6 +51,9 @@ class SettingsDialog(QDialog):
         self.posts.changed.connect(upload.apply_defaults)
         layout.addWidget(self.posts)
 
+        self.storage = StoragePanel(prefs, parent.folders_in_use)
+        layout.addWidget(self.storage)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -57,4 +61,5 @@ class SettingsDialog(QDialog):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.upload.refresh_account()
+        self.storage.refresh()
         self.posts.show_game(str(self.prefs.get("app/game")))     # opens on the game picked in Analyze
