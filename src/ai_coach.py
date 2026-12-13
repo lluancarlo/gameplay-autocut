@@ -1,47 +1,30 @@
 """The local AI's suggestion under "Focus now": no Qt here (channel_tab.py runs it on a worker).
 
-coach.py's rules still choose the focus. The model (the one the clip review uses, offline) then works in
-two steps, so that it cannot invent differences to fit the results:
-  1. it describes the first seconds of each of a few reels, not knowing how any of them did;
-  2. from those descriptions and the numbers, it says what differs and proposes one experiment.
-An opening is 3 frames of the reel's file when it is on this PC (listed with its video id in a
-`_shorts.json`), else the one first-frame picture YouTube serves for a public Short.
-An answer quoting a percentage that is not in the data is thrown away.
+coach.py's rules still choose the focus. Everything the model is told comes from YouTube (titles,
+length, publish time, numbers and, when there is one, the retention curve), worked out here; the model
+(the one the clip review uses, offline, given text only) says what differs between the better and the
+weaker Shorts and proposes one experiment. It never sees a video. An answer quoting a percentage that
+is not in the data is thrown away.
 """
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import re
 import threading
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import coach, config, history, video_io, youtube
+from . import coach, config, retention, video_io, youtube
 from .channel import Report, Video
 from .moments import judge
 
-VERSION = 4                      # part of the cache key: change it with the prompts
-SECONDS = (0.0, 1.0, 2.0)        # the frames of an opening
-WIDTH = 336
-PER_SIDE = 3                     # at most this many best and this many weakest openings
+VERSION = 5                      # part of the cache key: change it with the prompt
+PER_SIDE = 3                     # at most this many best and this many weakest Shorts
 
-# frame0.jpg is not part of the Data API: should YouTube drop it, only reels with a file are seen.
-FIRST_FRAME_URL = "https://i.ytimg.com/vi/{}/frame0.jpg"
-LOOK = ("{what} of a vertical gaming video ({game}). Describe only what is visible in the sharp middle "
-        "picture, not the blurred bars. Do not read or quote any text. Do not guess what happens next.")
-SEVERAL, ONE = "These are 3 frames, at 0, 1 and 2 seconds,", "This is the very first frame"
-LOOK_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "shows": {"type": "string", "maxLength": 200},
-        "action": {"type": "string", "enum": ["none", "some", "intense"]},
-    },
-    "required": ["shows", "action"],
-}
 ADVISE = """You coach a small gaming Shorts channel. The thing to improve is already chosen: {focus} \
 ({meaning}). Do not choose another.
 
@@ -49,11 +32,11 @@ DATA (the only facts you have):
 {data}
 
 Compare the videos in "better" with the ones in "weaker". In "observation", say in at most 2 sentences what \
-differs between their openings, titles or how they were made. "openings_with_no_action" is already counted: when both groups are alike there, say so and do not call \
-the better ones more dynamic. If nothing clearly differs, say exactly that. \
-In "experiment", give one concrete thing to do in the next 5 uploads, in at most 2 sentences. List in \
-"videos_used" the ids you relied on. Write plain English. Never invent numbers, never say that something \
-caused a result, never mention anything that is not in the data."""
+differs between their titles, lengths, publish day and hour, or where viewers leave ("retention", when \
+given). If nothing clearly differs, say exactly that. In "experiment", give one concrete thing to do in the \
+next 5 uploads, in at most 2 sentences. List in "videos_used" the ids you relied on. You have not seen the \
+videos: never describe what is on screen. Write plain English. Never invent numbers, never say that \
+something caused a result, never mention anything that is not in the data."""
 MEANING = {"stayed": "the share of viewers who did not swipe away at the start",
            "percent": "how much of each video is watched",
            "likes_per_1000": "likes per 1,000 engaged views",
@@ -69,26 +52,8 @@ class Suggestion:
     observation: str
     experiment: str
     videos: list[str]            # titles the model relied on
-    seen: int                    # openings it looked at
     compared: int                # videos it compared
-    still: int = 0               # openings in which it saw no action
-
-
-def files(folders: list[Path]) -> tuple[dict[str, Path], dict[str, str]]:
-    """(video id -> reel file, video id -> game), from every `_shorts.json` in `folders`."""
-    found: dict[str, Path] = {}
-    games: dict[str, str] = {}
-    for folder in dict.fromkeys(Path(f) for f in folders):
-        for path in sorted(folder.glob(f"*{youtube.MANIFEST_SUFFIX}")) if folder.is_dir() else []:
-            try:
-                manifest = youtube.Manifest.load(path)
-                for short in manifest.shorts:
-                    if short.video_id and manifest.file(short).is_file():
-                        found[short.video_id] = manifest.file(short)
-                        games[short.video_id] = manifest.game
-            except (OSError, ValueError, TypeError, AttributeError):
-                continue
-    return found, games
+    curves: int = 0              # of them, with a retention curve
 
 
 def pick(pool: list[Video], metric: str) -> tuple[list[Video], list[Video]]:
@@ -98,26 +63,36 @@ def pick(pool: list[Video], metric: str) -> tuple[list[Video], list[Video]]:
     return ranked[:count], ranked[::-1][:count]
 
 
-def pictures(video_id: str, file: Path | None, cancel: video_io.Canceller) -> list[bytes]:
-    """The opening as JPEG pictures; none when it cannot be had."""
-    if file is not None:
-        return judge.frames_at(file, 0.0, SECONDS[-1] + 0.5, list(SECONDS), WIDTH, cancel)[0]
-    import requests
-
-    try:
-        response = requests.get(FIRST_FRAME_URL.format(video_id), timeout=15)
-    except requests.RequestException:
-        return []
-    return [response.content] if response.status_code == 200 and response.content[:2] == bytes((0xFF, 0xD8)) else []
-
-
 def _title(title: str) -> str:
     return " ".join(w for w in title.split() if not w.startswith("#"))[:90]
 
 
-def facts(report: Report, metric: str, better: list[Video], weaker: list[Video], looks: dict[str, dict],
-          made: dict[str, dict]) -> tuple[dict, dict[str, Video]]:
-    """What step 2 is told, and its short ids ("A", "B"...) back to the videos."""
+def _published(video: Video) -> dict:
+    """The local day and hour it went public."""
+    try:
+        when = datetime.fromisoformat(video.published_at.replace("Z", "+00:00"))
+    except ValueError:
+        return {}
+    if when.tzinfo is not None:
+        when = when.astimezone()
+    return {"published_day": when.strftime("%A"), "published_hour": f"{when:%H}:00"}
+
+
+def _curve(video: Video, curves: dict) -> dict:
+    found = retention.summary(curves.get(video.video_id), video.length)
+    if found is None:
+        return {}
+    said = {"watching_at_2_seconds": f"{found.at_2s:.0%}", "watching_at_the_end": f"{found.at_end:.0%}"}
+    if found.drop_second is not None:
+        said["biggest_drop"] = f"{found.drop:.0%} leave from second {found.drop_second:.0f}"
+    if found.replay_second is not None:
+        said["replayed_around_second"] = round(found.replay_second)
+    return said
+
+
+def facts(report: Report, metric: str, better: list[Video], weaker: list[Video],
+          curves: dict) -> tuple[dict, dict[str, Video]]:
+    """What the model is told, and its short ids ("A", "B"...) back to the videos."""
     ids: dict[str, Video] = {}
 
     def entry(video: Video) -> dict:
@@ -125,21 +100,18 @@ def facts(report: Report, metric: str, better: list[Video], weaker: list[Video],
         ids[key] = video
         said = {"id": key, "title": _title(video.title),
                 coach.NAMES[metric]: coach.shown(metric, getattr(video, metric)), "views": video.views}
-        if video.video_id in looks:
-            said["opening"] = looks[video.video_id]
-        how = history.describe(made.get(video.video_id))
-        if how:
-            said["made"] = how
+        if video.length:
+            said["length_seconds"] = round(video.length)
+        said.update(_published(video))
+        curve = _curve(video, curves)
+        if curve:
+            said["retention"] = curve
         return said
 
-    data = {"period_days": (report.end - report.start).days + 1,
-            "all_shorts_now": coach.shown(metric, getattr(report.shorts, metric)),
+    data = {"all_shorts_now": coach.shown(metric, getattr(report.shorts, metric)),
             "better": [entry(v) for v in better], "weaker": [entry(v) for v in weaker]}
-    for side, videos in (("better", better), ("weaker", weaker)):
-        looked = [looks[v.video_id] for v in videos if v.video_id in looks]
-        if looked:
-            still = sum(look.get("action") == "none" for look in looked)
-            data.setdefault("openings_with_no_action", {})[side] = f"{still} of {len(looked)}"
+    if not report.all_time:
+        data["period_days"] = (report.end - report.start).days + 1
     if report.previous is not None and report.previous.views:
         data["all_shorts_previous_period"] = coach.shown(metric, getattr(report.previous, metric))
     return data, ids
@@ -193,28 +165,19 @@ def last() -> Suggestion | None:
         return None
 
 
-def suggest(report: Report, folders: list[Path], cancel: video_io.Canceller,
+def suggest(report: Report, cancel: video_io.Canceller,
             log: Callable[[str], None] = lambda _m: None) -> Suggestion:
-    made = history.load()
-    advice = coach.advise(report, made)
+    advice = coach.advise(report)
     if not advice.metric:
         raise Unavailable("there are not enough Shorts to compare yet")
-    have, games = files(folders)
     better, weaker = pick(advice.pool, advice.metric)
     if not better:
         raise Unavailable("there are not enough Shorts to compare yet")
-    shown = better + weaker
-    cache = _load_cache()
-    openings = cache.get("openings") or {}
-    stamp = {v.video_id: f"{VERSION}|{have[v.video_id]}|{have[v.video_id].stat().st_mtime_ns}"
-             if v.video_id in have else f"{VERSION}|{v.video_id}" for v in shown}
-    looks = {v: openings[s]["look"] for v, s in stamp.items() if s in openings}
-    key = hashlib.sha256(json.dumps([VERSION, advice.metric, str(report.start), str(report.end),
-                                     [(v.video_id, v.views, v.engaged, v.percent, v.likes, v.subscribers)
-                                      for v in better + weaker], sorted(stamp.values())]).encode()).hexdigest()
-    last = cache.get("last") or {}
-    if last.get("key") == key:
-        return Suggestion(**last["suggestion"])
+    data, ids = facts(report, advice.metric, better, weaker, retention.load())
+    key = hashlib.sha256(json.dumps([VERSION, advice.metric, data]).encode()).hexdigest()
+    previous = _load_cache().get("last") or {}
+    if previous.get("key") == key:
+        return Suggestion(**previous["suggestion"])
 
     server = _server(cancel)
     finished = threading.Event()
@@ -229,20 +192,6 @@ def suggest(report: Report, folders: list[Path], cancel: video_io.Canceller,
     try:
         log("Starting the local AI…")
         server.start(cancel)
-        for number, video in enumerate([v for v in shown if v.video_id not in looks], 1):
-            cancel.check()
-            log(f"The AI is looking at an opening ({number})…")
-            seen = pictures(video.video_id, have.get(video.video_id), cancel)
-            if not seen:
-                continue
-            game = games.get(video.video_id) or "video game"
-            content = [{"type": "text", "text": LOOK.format(what=SEVERAL if len(seen) > 1 else ONE, game=game)}]
-            content += [{"type": "image_url", "image_url": {
-                "url": "data:image/jpeg;base64," + base64.b64encode(p).decode()}} for p in seen]
-            looks[video.video_id] = server.ask(content, 300, schema=LOOK_SCHEMA, raw=True)
-            openings[stamp[video.video_id]] = {"look": looks[video.video_id]}
-        cancel.check()
-        data, ids = facts(report, advice.metric, better, weaker, looks, made)
         schema = {"type": "object",
                   "properties": {"observation": {"type": "string", "maxLength": 400},
                                  "experiment": {"type": "string", "maxLength": 300},
@@ -262,12 +211,12 @@ def suggest(report: Report, folders: list[Path], cancel: video_io.Canceller,
     finally:
         finished.set()
         server.stop()
-    result = Suggestion(observation, experiment, used, seen=len(looks), compared=len(ids),
-                        still=sum(look.get("action") == "none" for look in looks.values()))
+    result = Suggestion(observation, experiment, used, compared=len(ids),
+                        curves=sum("retention" in v for side in ("better", "weaker") for v in data[side]))
     try:
         _cache().parent.mkdir(parents=True, exist_ok=True)
-        youtube._write_atomic(_cache(), json.dumps(
-            {"openings": openings, "last": {"key": key, "suggestion": vars(result)}}, ensure_ascii=False, indent=1))
+        youtube._write_atomic(_cache(), json.dumps({"last": {"key": key, "suggestion": vars(result)}},
+                                                   ensure_ascii=False, indent=1))
     except OSError:
         pass
     return result

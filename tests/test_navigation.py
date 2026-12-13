@@ -40,7 +40,7 @@ def test_sections_page_order_and_start(window):
     assert listed == [["Report", "Upload"], ["1  Analyze", "2  AI Moments", "3  Select", "4  Create"]]
     assert nav.currentIndex() == window.CHANNEL and _shown(nav) == (["Channel"], [window.CHANNEL], window.CHANNEL)
     assert not nav.isTabEnabled(window.CLIPS) and "Analyze" in nav.page_buttons[window.CLIPS].toolTip()
-    assert not nav.isTabEnabled(window.UPLOAD) and "reels" in nav.page_buttons[window.UPLOAD].toolTip()
+    assert nav.isTabEnabled(window.UPLOAD)                    # the channel's videos need no reels
 
 
 def test_a_section_returns_to_its_last_page_never_a_locked_one(window, tmp_path):
@@ -146,8 +146,8 @@ def test_generate_during_an_upload_lists_the_new_reels_when_it_ends(window, tmp_
     window.tabs.setCurrentIndex(window.SHORTS)
     _render(window, tmp_path, "go_button", monkeypatch)
     assert window.tabs.currentIndex() == window.UPLOAD and not upload._released
-    upload._save_now()                                   # as when one short finishes uploading
+    upload._save()                                       # as when one short finishes uploading
     assert upload.table.rowCount() == 1
     uploading[0] = False
-    upload._set_uploading(False)
+    upload._upload_cancelled()                           # any way an upload ends
     assert upload.table.rowCount() == 2

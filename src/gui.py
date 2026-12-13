@@ -362,14 +362,13 @@ class MainWindow(QMainWindow):
         self.tabs.setTabEnabled(self.SELECT, loaded and not rendering, unloaded)
         self.tabs.setTabEnabled(self.SHORTS, loaded and (bool(self.session.picked) or rendering),
                                 unloaded if not loaded else "Select at least one clip first (3 Select)")
-        # Opens once there are reels, of this session or an earlier one; not while they are being written.
-        self.tabs.setTabEnabled(self.UPLOAD, (bool(self.shorts_tab.rendered) or bool(library.reel_folders()))
-                                and not rendering, busy or "No reels yet: create one first (Creation)")
+        # The channel's videos need no reels; only not while reels are being written.
+        self.tabs.setTabEnabled(self.UPLOAD, not rendering, busy)
 
     def about(self) -> None:
         QMessageBox.about(self, f"About {APP_NAME}",
                           f"<b>{APP_NAME}</b><br>{TAGLINE}.<br><br>Runs on your PC. Nothing goes online "
-                          "except when you press Connect, Upload (Channel > Upload) or Refresh (Channel > Report)."
+                          "except for YouTube: when you connect, and on the Channel pages (your videos, numbers and uploads)."
                           "<br>MIT license.")
 
     # -- deleting what the app has made ----------------------------------
@@ -427,8 +426,8 @@ class MainWindow(QMainWindow):
         self._had_cache = config.DATA_DIR.is_dir()
         gone = [f for f in self._open_folders() if not f.is_dir()]
         report = self.channel_tab.report is not None and not (config.DATA_DIR / "channel" / "report.json").is_file()
-        manifest = self.upload_tab.manifest is not None and not self.upload_tab.manifest.path.is_file()
-        if gone or report or manifest:
+        listed = bool(self.upload_tab.rows) and not self.upload_tab.videos.path.is_file()
+        if gone or report or listed:
             self.restart_without(gone[0] if gone else None)
         else:
             self.analyze_tab.refresh_recent()
@@ -457,7 +456,7 @@ class MainWindow(QMainWindow):
         if index == self.SHORTS and self.shorts_tab.mode != "rendering":
             self.shorts_tab.prepare(self.session.analysis, self.session.clips())
         if index == self.UPLOAD:
-            self.upload_tab.enter(self.shorts_tab.manifest(), self.shorts_tab.last_rendered(), self.shorts_tab.render_count)
+            self.upload_tab.enter(self.shorts_tab.last_rendered(), self.shorts_tab.render_count)
 
     def _shorts_mode(self, mode: str) -> None:
         if mode == "rendering":

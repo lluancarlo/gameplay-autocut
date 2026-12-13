@@ -1,5 +1,6 @@
 """cache/: one folder per recording, kept cuts, removal, and the move from an older build."""
 
+import json
 import os
 from types import SimpleNamespace
 
@@ -75,8 +76,9 @@ def test_an_older_builds_data_moves_in_once(tmp_path, monkeypatch):
     _video(videos / "game_00m10s.mp4", b"reel")
     _video(videos / "unrelated.mp4")
     (videos / "game_titles.txt").write_text("t", encoding="utf-8")
-    youtube.Manifest(videos / "game_shorts.json", source=str(downloads / "game.mp4"), game="gta6",
-                     shorts=[youtube.Short(file="game_00m10s.mp4", title="T", video_id="abc")]).save()
+    (videos / "game_shorts.json").write_text(json.dumps(
+        {"source": str(downloads / "game.mp4"), "game": "gta6",
+         "shorts": [{"file": "game_00m10s.mp4", "title": "T", "video_id": "abc"}]}), encoding="utf-8")
     (downloads / "done" / "game_reels.json").write_text("{}", encoding="utf-8")
     (home / "GameplayAutoCut.ini").write_text(
         f"[app]\nsource_dir={downloads.as_posix()}\ndest={videos.as_posix()}\n", encoding="utf-8")
@@ -87,7 +89,8 @@ def test_an_older_builds_data_moves_in_once(tmp_path, monkeypatch):
     cache = home / "cache"
     target = library.folder(recording)
     assert (target / "reels" / "game_00m10s.mp4").is_file() and (target / "reels.json").is_file()
-    assert youtube.Manifest.load(target / "reels" / "game_shorts.json").shorts[0].video_id == "abc"
+    listed, = youtube.VideoList.load().shorts                 # the moved list is read into the new one
+    assert (listed.video_id, listed.game) == ("abc", "gta6")
     assert (cache / "models" / "m.bin").is_file() and (cache / "account" / "token.json").is_file()
     assert (cache / "channel" / "history.json").is_file() and (cache / "old-analysis" / "0123").is_dir()
     assert "dest" not in (cache / "settings.ini").read_text(encoding="utf-8")

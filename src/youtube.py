@@ -2,11 +2,11 @@
 
 Three parts, none of them touching Qt (the tab in upload_tab.py runs them on a worker thread):
 
-* The manifest. Create writes `<recording>_shorts.json` beside the reels: one entry per short with
-  its file, AI title and description. Upload opens it, lets the user edit titles and dates, and
-  writes back the YouTube id of each short it posts, so nothing goes up twice. Files may be
-  renamed after the render; the tab re-links them (`Short.file` then holds the new name). An older
-  `<recording>_titles.txt` opens too and is saved as a manifest from then on.
+* The video list, one per user, in cache/channel/uploads.json: the shorts Create rendered that are
+  still to post, and every video of the channel (read from YouTube). Upload writes the YouTube id of
+  each short it posts, so nothing goes up twice. Files may be renamed after the render; the tab
+  re-links them (`Short.file` then holds the new name). The `_shorts.json` files older builds wrote
+  beside the reels are read once, to start the list.
 
 * Sign-in. OAuth for an installed app: the user's own Google Cloud project, whose
   client_secret.json is copied into cache/account/ with the token beside it. While
@@ -46,8 +46,7 @@ FOLDER = config.DATA_DIR / "account"
 CLIENT_FILE = FOLDER / "client_secret.json"
 TOKEN_FILE = FOLDER / "token.json"
 
-MANIFEST_SUFFIX = "_shorts.json"
-TITLES_SUFFIX = "_titles.txt"
+MANIFEST_SUFFIX = "_shorts.json"     # written by older builds, beside the reels
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 API_URL = "https://www.googleapis.com/youtube/v3"
 CHUNK = 4 * 1024 * 1024          # a multiple of 256 KiB, as the resumable protocol requires; small
@@ -124,27 +123,35 @@ def tags_length(tags: list[str]) -> int:
     return sum(len(t) + (2 if " " in t else 0) for t in tags) + max(len(tags) - 1, 0)
 
 
-# --------------------------------------------------------------------------- the manifest
+# --------------------------------------------------------------------------- the video list
 
 
 @dataclass
 class Short:
-    file: str                         # name in the manifest's folder (or an absolute path)
+    """One video: rendered and waiting to be posted, or on the channel."""
+
+    file: str = ""                    # relative to the list's folder, or absolute; "" = only on YouTube
     title: str = ""
     description: str = ""
     start: float | None = None        # the cut in the recording, seconds
     end: float | None = None
-    publish_at: str | None = None     # planned local time, "YYYY-MM-DDTHH:MM"
+    publish_at: str | None = None     # local time it goes (or went) public, "YYYY-MM-DDTHH:MM"
     video_id: str | None = None       # set once uploaded
     uploaded_at: str | None = None
-    published_at: str | None = None   # the UTC time YouTube was told
-    rendered_as: str | None = None    # the name Create gave it; stays when the file is renamed
-    made: dict | None = None          # how Create rendered it (history.made)
+    published_at: str | None = None   # the UTC time YouTube was told to publish it, if scheduled
+    rendered_as: str | None = None    # `file` as Create wrote it; stays when the file is renamed
+    game: str = ""
+    channel: str = ""                 # the id of the channel it is on, once known
+    privacy: str = ""                 # as YouTube last said
+    removed: bool = False             # deleted from the channel
+    skip: bool = False                # unticked in Upload: kept, not sent
+    thumbnail: str = ""               # the address of its picture, as YouTube last said
+    vertical: bool = False            # short enough to be a Short, going by YouTube's duration
 
     @property
     def key(self) -> str:
-        """What identifies this short in the manifest, whatever its file is called now."""
-        return self.rendered_as or self.file
+        """What identifies it in the list, whatever its file is called now."""
+        return self.rendered_as or self.file or self.video_id or ""
 
     @property
     def uploaded(self) -> bool:
@@ -156,87 +163,208 @@ class Short:
         except ValueError:
             return None
 
+    def take_upload(self, other: "Short") -> None:
+        """The upload `other` recorded of this same short."""
+        self.video_id, self.uploaded_at = other.video_id, other.uploaded_at
+        self.published_at, self.channel, self.privacy = other.published_at, other.channel, other.privacy
+
+    def status(self, now: datetime | None = None) -> str:
+        """"" for a short not uploaded yet, else Scheduled, Public, Unlisted, Private or Removed."""
+        if not self.uploaded:
+            return ""
+        if self.removed:
+            return "Removed"
+        now_utc = utc(now or datetime.now())
+        if self.published_at and self.published_at > now_utc and self.privacy in ("", "private"):
+            return "Scheduled"
+        if self.privacy == "private" and not self.published_at:
+            return "Private"
+        return "Unlisted" if self.privacy == "unlisted" else "Public"
+
     @classmethod
     def from_json(cls, raw: dict) -> "Short":
-        known = {k: raw.get(k) for k in cls.__dataclass_fields__ if k in raw}
-        short = cls(**known)
-        short.title, short.description = short.title or "", short.description or ""
-        return short
+        known = {k: raw.get(k) for k in cls.__dataclass_fields__ if raw.get(k) is not None}
+        return cls(**known)
+
+
+def list_path() -> Path:
+    return config.DATA_DIR / "channel" / "uploads.json"
 
 
 @dataclass
-class Manifest:
+class VideoList:
     path: Path
-    source: str = ""
-    game: str = ""
     shorts: list[Short] = field(default_factory=list)
+    channel: str = ""                 # the id of the channel read last
 
     @property
     def folder(self) -> Path:
         return self.path.parent
 
-    def file(self, short: Short) -> Path:
-        path = Path(short.file)
-        return path if path.is_absolute() else self.folder / path
+    def file(self, short: Short) -> Path | None:
+        if not short.file:
+            return None
+        return Path(os.path.normpath(self.folder / short.file))
+
+    def stored(self, file: Path) -> str:
+        """A file as the list writes it: relative inside cache/, so the app's folder can move."""
+        file = Path(file).resolve()
+        if config.DATA_DIR.resolve() in file.parents:
+            return Path(os.path.relpath(file, self.folder.resolve())).as_posix()
+        return str(file)
 
     def relink(self, short: Short, path: Path) -> None:
         """The short's video is now `path` (renamed or moved after the render)."""
         if short.rendered_as is None:
             short.rendered_as = short.file
-        short.file = path.name if path.parent.resolve() == self.folder.resolve() else str(path)
+        short.file = self.stored(path)
+
+    def visible(self) -> list[Short]:
+        """Those of the channel read last, and the ones whose channel is not known yet."""
+        return [s for s in self.shorts if not self.channel or s.channel in ("", self.channel)]
 
     @classmethod
-    def load(cls, path: Path) -> "Manifest":
-        path = Path(path)
-        if path.name.endswith(TITLES_SUFFIX):
-            manifest = cls(path.with_name(path.name[:-len(TITLES_SUFFIX)] + MANIFEST_SUFFIX),
-                           shorts=read_titles(path))
-            if manifest.path.is_file():         # a manifest beside it already says more
-                return cls.load(manifest.path)
-            return manifest
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return cls(path, source=raw.get("source", ""), game=raw.get("game", ""),
-                   shorts=[Short.from_json(s) for s in raw.get("shorts", [])])
+    def read(cls, path: Path) -> "VideoList":
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        videos = cls(Path(path), channel=raw.get("channel", ""))
+        videos.shorts = [s for s in map(Short.from_json, raw.get("videos", [])) if not videos._forgotten(s)]
+        return videos
 
-    def save(self) -> list[Short]:
+    def _forgotten(self, short: Short) -> bool:
+        """Still to upload, but its recording was removed from the app, reels and all."""
+        if short.uploaded or not short.file.startswith("../videos/"):
+            return False
+        return not self.file(short).parent.is_dir()
+
+    def keep_uploads(self, other: "VideoList") -> None:
+        """Carry over uploads `other` knows of and this copy does not (one that could not be saved)."""
+        mine = {s.key: s for s in self.shorts}
+        for theirs in other.shorts:
+            ours = mine.get(theirs.key)
+            if ours is not None and theirs.uploaded and not ours.uploaded:
+                ours.take_upload(theirs)
+
+    @classmethod
+    def load(cls) -> "VideoList":
+        """The user's list; the first time, started from the `_shorts.json` of older builds."""
+        path = list_path()
+        found = _read_existing(path)
+        if found is not None:
+            return found
+        videos = cls(path)
+        videos._import(library.reel_folders())
+        if videos.shorts:
+            videos.save()
+        return videos
+
+    def _import(self, folders: list[Path]) -> None:
+        seen: set[str] = set()
+        for folder in folders:
+            for old in sorted(Path(folder).glob(f"*{MANIFEST_SUFFIX}")):
+                try:
+                    raw = json.loads(old.read_text(encoding="utf-8"))
+                    shorts = [Short.from_json(s) for s in raw.get("shorts", [])]
+                except (OSError, ValueError, TypeError, AttributeError):
+                    continue
+                for short in shorts:
+                    file = old.parent / short.file if short.file else None
+                    if short.video_id in seen or (not short.uploaded and not (file and file.is_file())):
+                        continue
+                    seen |= {short.video_id} if short.video_id else set()
+                    short.rendered_as = self.stored(old.parent / (short.rendered_as or short.file))
+                    short.file = self.stored(file) if file else ""
+                    short.game = str(raw.get("game", ""))
+                    self.shorts.append(short)
+
+    def save(self, drop: frozenset[str] = frozenset(), keep_cuts: bool = False) -> list[Short]:
         """Write the list, keeping what another writer (Create) put in the file since it was read.
 
         A short both here and on disk: this copy wins, but an upload recorded only on disk is kept.
         Shorts only on disk are added at the end of this list (so row numbers held by a caller stay
-        right) and returned, for the caller to show.
+        right) and returned, for the caller to show. `drop`: keys being removed. `keep_cuts`: the
+        caller does not cut reels, so the start and end on disk are the right ones.
         """
         added: list[Short] = []
+        self.shorts = [s for s in self.shorts if s.key not in drop]
         on_disk = _read_existing(self.path)
         if on_disk is not None:
             mine = {s.key: s for s in self.shorts}
+            ids = {s.video_id for s in self.shorts if s.video_id}
             for theirs in on_disk.shorts:
                 ours = mine.get(theirs.key)
+                if theirs.key in drop or (ours is None and theirs.video_id in ids):
+                    continue
+                if keep_cuts and ours is not None and theirs.start is not None:
+                    ours.start, ours.end = theirs.start, theirs.end     # Create rendered it again
                 if ours is None:
                     self.shorts.append(theirs)
                     mine[theirs.key] = theirs
                     added.append(theirs)
                 elif theirs.uploaded and not ours.uploaded:
-                    ours.video_id, ours.uploaded_at = theirs.video_id, theirs.uploaded_at
-                    ours.published_at = theirs.published_at
-                if ours is not None and theirs.made and (
-                        not ours.made or theirs.made.get("at", "") > ours.made.get("at", "")):
-                    ours.made = theirs.made              # Create rendered it again since this list was read
-            self.source, self.game = self.source or on_disk.source, self.game or on_disk.game
-        data = {"_note": "Written by Gameplay AutoCut: Create adds the shorts it renders, Upload their "
-                         "YouTube upload. Titles, descriptions and dates may be edited in either place.",
-                "source": self.source, "game": self.game,
-                "shorts": [{k: v for k, v in asdict(s).items() if v not in (None, "")} for s in self.shorts]}
+                    ours.take_upload(theirs)
+            self.channel = self.channel or on_disk.channel
+        data = {"_note": "Written by Gameplay AutoCut: the shorts to upload and the videos on your channel.",
+                "channel": self.channel,
+                "videos": [{k: v for k, v in asdict(s).items() if v not in (None, "", False)} for s in self.shorts]}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         _write_atomic(self.path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         return added
 
+    def merge_channel(self, channel_id: str, items: list[dict]) -> None:
+        """Bring the list up to date with `items` (videos.list resources of channel `channel_id`).
 
-def _read_existing(path: Path) -> Manifest | None:
-    """The manifest on disk; None when there is none. One that does not parse (a hand edit gone wrong)
+        A video not listed here is added; a listed one takes YouTube's title, description, date and
+        privacy. An uploaded one of this channel that is not among `items` was removed from it; one whose
+        channel is unknown, when another channel was read before, is taken to be that one's.
+        """
+        previous, self.channel = self.channel, channel_id
+        listed = {s.video_id: s for s in self.shorts if s.video_id}
+        found = set()
+        for item in items:
+            video_id, snippet, status = item["id"], item.get("snippet", {}), item.get("status", {})
+            short = listed.get(video_id)
+            if short is None:
+                short = listed[video_id] = Short(video_id=video_id)
+                self.shorts.append(short)
+            found.add(video_id)
+            short.channel, short.removed = channel_id, False
+            short.title = snippet.get("title") or short.title
+            short.description = snippet.get("description", short.description)
+            short.privacy = status.get("privacyStatus", "")
+            short.published_at = status.get("publishAt") or None
+            when = _local(status.get("publishAt") or snippet.get("publishedAt"))
+            short.publish_at = when or short.publish_at
+            sizes = snippet.get("thumbnails", {})
+            short.thumbnail = next((sizes[s]["url"] for s in ("maxres", "standard", "high", "medium")
+                                    if s in sizes), short.thumbnail)
+            length = duration_seconds(item.get("contentDetails", {}).get("duration", ""))
+            if length:
+                short.vertical = length <= 180           # YouTube's longest Short
+        for short in self.shorts:
+            if not short.uploaded or short.video_id in found:
+                continue
+            if not short.channel and previous not in ("", channel_id):
+                short.channel = previous                    # the account read before: hidden on this one
+            elif short.channel in ("", channel_id):
+                short.removed, short.channel = True, channel_id
+
+
+def _local(stamp: str | None) -> str | None:
+    """YouTube's UTC time as the list's local "YYYY-MM-DDTHH:MM"."""
+    try:
+        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when.astimezone().strftime("%Y-%m-%dT%H:%M")
+
+
+def _read_existing(path: Path) -> VideoList | None:
+    """The list on disk; None when there is none. One that does not parse (a hand edit gone wrong)
     is kept as <name>.bad rather than written over, since it may hold the ids of shorts already posted."""
     if not path.is_file():
         return None
     try:
-        return Manifest.load(path)
+        return VideoList.read(path)
     except (ValueError, TypeError, AttributeError):
         bad = path.with_name(path.name + ".bad")
         bad.unlink(missing_ok=True)
@@ -262,62 +390,27 @@ def _write_atomic(path: Path, text: str) -> None:
             _time.sleep(0.2)
 
 
-def read_titles(path: Path) -> list[Short]:
-    """The `_titles.txt` Create wrote before manifests: a file name, then indented Title/Description lines."""
-    shorts: list[Short] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if not line[:1].isspace():
-            shorts.append(Short(file=stripped))
-        elif shorts and stripped.startswith("Title:"):
-            shorts[-1].title = stripped[len("Title:"):].strip()
-        elif shorts and stripped.startswith("Description:"):
-            shorts[-1].description = stripped[len("Description:"):].strip()
-    return shorts
-
-
-def manifest_path(folder: Path, source: Path) -> Path:
-    folder = Path(folder)
-    if folder.parent.parent == library.videos_dir():      # one recording's own folder: keep its list
-        found = sorted(folder.glob(f"*{MANIFEST_SUFFIX}"))     # even if the recording was renamed since
-        if found:
-            return found[0]
-    return folder / f"{Path(source).stem}{MANIFEST_SUFFIX}"
-
-
-def record_render(folder: Path, source: Path, game: str,
-                  made: list[tuple[Path, float, float, str, str]], retitled: set[str] = frozenset(),
-                  how: dict[str, dict] | None = None) -> Path:
-    """Create rendered these (file, start, end, title, description): add them to the recording's manifest.
+def record_render(game: str, made: list[tuple[Path, float, float, str, str]],
+                  retitled: set[str] = frozenset()) -> None:
+    """Create rendered these (file, start, end, title, description): add them to the video list.
 
     A file already listed keeps its edited title, description, date and upload; only its cut is
     refreshed -- except the title of a file named in `retitled` (its Title text was typed in Create: the
-    newer word). `how` says how the files just rendered were made, by file name;
-    one already uploaded keeps the record of what went up. Shorts listed before and not rendered now stay, in recording order.
+    newer word). Shorts listed before and not rendered now stay.
     """
-    folder = Path(folder)
-    path = manifest_path(folder, source)
-    manifest = _read_existing(path) or Manifest(path)   # one that does not parse is kept as .bad
-    manifest.source, manifest.game = str(source), game
-    listed = {s.key: s for s in manifest.shorts}
+    videos = VideoList.load()
+    listed = {s.key: s for s in videos.shorts}
     for file, start, end, title, description in made:
         file = Path(file)
-        short = listed.get(file.name)
+        key = videos.stored(file)
+        short = listed.get(key)
         if short is None:
-            name = file.name if file.parent.resolve() == folder.resolve() else str(file)
-            short = Short(file=name, title=title, description=description, rendered_as=file.name)
-            manifest.shorts.append(short)
-            listed[file.name] = short
-        short.start, short.end = round(start, 2), round(end, 2)
-        if how and file.name in how and not short.uploaded:
-            short.made = how[file.name]
-        if file.name in retitled:
+            short = listed[key] = Short(file=key, title=title, description=description, rendered_as=key)
+            videos.shorts.append(short)
+        short.start, short.end, short.game = round(start, 2), round(end, 2), game
+        if file.name in retitled and not short.uploaded:
             short.title = title
-    manifest.shorts.sort(key=lambda s: (s.start is None, s.start or 0.0))
-    manifest.save()
-    return path
+    videos.save()
 
 
 # --------------------------------------------------------------------------- schedule and checks
@@ -383,13 +476,13 @@ def full_title(title: str, prefix: str = "", hashtags: list[str] = (), upper: bo
     return with_tags(marks)
 
 
-def problems(short: Short, file: Path, tags: list[str], now: datetime | None = None,
+def problems(short: Short, file: Path | None, tags: list[str], now: datetime | None = None,
              prefix: str = "", upper: bool = False, pattern: str = DEFAULT_PATTERN) -> list[str]:
     """Why this short cannot go up as it is; empty when it can. The title is measured with the
     pattern around it (`prefix`, `upper`, `pattern` as in Defaults); the hashtags only fill what is left,
     so never block."""
     found = []
-    if not file.is_file():
+    if file is None or not file.is_file():
         found.append("video file not found")
     title = short.title.strip()
     if not title:
@@ -550,6 +643,80 @@ def channel_name(creds) -> str:
         _raise(response)
     items = response.json().get("items") or []
     return items[0]["snippet"]["title"] if items else "(no channel on this account)"
+
+
+# --------------------------------------------------------------------------- reading the channel
+
+
+def api_get(creds, cancelled: Callable[[], bool] = lambda: False) -> Callable[[str, dict], dict]:
+    """get(url, params) -> the JSON answer of one of YouTube's read calls, on one connection."""
+    import requests
+    from google.auth.exceptions import RefreshError, TransportError
+    from google.auth.transport.requests import AuthorizedSession
+
+    from .video_io import Cancelled
+
+    session = AuthorizedSession(creds)
+
+    def get(url: str, params: dict) -> dict:
+        if cancelled():
+            raise Cancelled("Cancelled")
+        try:
+            response = session.get(url, params=params, timeout=30)
+        except RefreshError as error:
+            raise NotConnected("Google ended the sign-in. Connect again.") from error
+        except (requests.RequestException, TransportError) as error:
+            raise UploadError(f"Could not reach YouTube: {error}") from error
+        if response.status_code != 200:
+            _raise(response)
+        return response.json()
+
+    return get
+
+
+def videos_by_id(get, ids: list[str]) -> list[dict]:
+    """videos.list for any number of ids (it takes 50 a call); unknown and deleted ones are left out."""
+    found: list[dict] = []
+    for first in range(0, len(ids), 50):
+        found += get(f"{API_URL}/videos", {"part": "snippet,status,contentDetails",
+                                           "id": ",".join(ids[first:first + 50])}).get("items", [])
+    return found
+
+
+def channel_videos(get) -> tuple[str, list[dict]]:
+    """(channel id, a videos.list resource for every video of the signed-in channel, newest first)."""
+    found = get(f"{API_URL}/channels", {"part": "contentDetails", "mine": "true"}).get("items") or []
+    if not found:
+        return "", []
+    playlist = found[0].get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads")
+    ids: list[str] = []
+    page = {"part": "contentDetails", "playlistId": playlist, "maxResults": 50}
+    while playlist:
+        answer = get(f"{API_URL}/playlistItems", page)
+        ids += [item["contentDetails"]["videoId"] for item in answer.get("items", [])]
+        if not answer.get("nextPageToken"):
+            break
+        page = {**page, "pageToken": answer["nextPageToken"]}
+    return found[0]["id"], videos_by_id(get, ids)
+
+
+def read_channel(creds, known: list[str], cancelled: Callable[[], bool] = lambda: False) -> tuple[str, list[dict]]:
+    """For VideoList.merge_channel: every video of the channel, plus any of the `known` ids that the
+    uploads list does not (yet) show but YouTube still has."""
+    get = api_get(creds, cancelled)
+    channel_id, items = channel_videos(get)
+    missing = sorted(set(known) - {item["id"] for item in items})
+    items += [i for i in videos_by_id(get, missing) if i.get("snippet", {}).get("channelId") == channel_id]
+    return channel_id, items
+
+
+def duration_seconds(text: str) -> float:
+    """contentDetails.duration ("PT1H2M3S") in seconds; 0 when it says nothing."""
+    match = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", str(text))
+    if not match:
+        return 0.0
+    days, hours, minutes, seconds = (int(part or 0) for part in match.groups())
+    return float(days * 86400 + hours * 3600 + minutes * 60 + seconds)
 
 
 # --------------------------------------------------------------------------- upload

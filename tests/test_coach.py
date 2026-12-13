@@ -1,8 +1,8 @@
-"""The coach's advice, and the record of how each reel was made."""
+"""The coach's advice."""
 
 from datetime import date
 
-from src import coach, history, youtube
+from src import coach
 from src.channel import Report, Stats, Video
 
 
@@ -28,36 +28,6 @@ def test_the_focus_moves_on_once_people_stay():
 def test_too_few_shorts_gives_no_ranking():
     advice = coach.advise(_report([10, 20]))
     assert not advice.best and not advice.notes and "Not enough" in advice.headline
-
-
-def test_how_a_reel_was_made_follows_it_to_the_upload(tmp_path, monkeypatch):
-    monkeypatch.setattr(youtube, "FOLDER", tmp_path / "yt")
-    item = {"start": 10.0, "end": 30.0, "peak": 20.0, "menus": [(12.0, 14.0)]}
-    how = history.made(item, "Chase", {"score": 8}, None, "bars", 0.5)
-    assert (how["length_s"], how["menus_cut_s"], how["teaser_s"], how["subtitles"]) == (18.0, 2.0, 0.0, False)
-
-    reel = tmp_path / "a.mp4"
-    path = youtube.record_render(tmp_path, tmp_path / "rec.mkv", "gta6", [(reel, 10, 30, "A", "")],
-                                 how={"a.mp4": how})
-    short = youtube.Manifest.load(path).shorts[0]
-    short.video_id = "abc"
-    history.remember(short, "gta6", "rec.mkv", "A!")
-    assert history.load()["abc"]["made"]["moment"] == "Chase"
-    assert history.describe(history.load()["abc"]) == "18 s · Chase"
-
-
-def test_a_rerender_updates_the_record_until_it_is_uploaded(tmp_path):
-    reel, source = tmp_path / "a.mp4", tmp_path / "rec.mkv"
-    cut = [(reel, 1, 2, "A", "")]
-    path = youtube.record_render(tmp_path, source, "gta6", cut, how={"a.mp4": {"at": "1"}})
-    held = youtube.Manifest.load(path)              # Upload has it open
-    youtube.record_render(tmp_path, source, "gta6", cut, how={"a.mp4": {"at": "2"}})
-    held.save()
-    assert youtube.Manifest.load(path).shorts[0].made == {"at": "2"}
-    held.shorts[0].video_id = "abc"
-    held.save()
-    youtube.record_render(tmp_path, source, "gta6", cut, how={"a.mp4": {"at": "3"}})
-    assert youtube.Manifest.load(path).shorts[0].made == {"at": "2"}
 
 
 def test_the_empty_channels_are_told_apart():
@@ -97,3 +67,11 @@ def test_games_are_compared_apart():
     advice = coach.advise(report)
     assert advice.game == "ONE" and {v.video_id for v in advice.pool} == {"0", "1", "2", "3"}
     assert [v.video_id for v in advice.best] == ["3", "2"]
+
+
+def test_the_game_comes_from_the_tag_in_the_title_alone():
+    assert coach.game_of(Video(title=" [gtavi] Jump")) == "GTAVI" and coach.game_of(Video(title="Jump")) == ""
+    report = _report([10, 20, 30, 40, 50, 60, 70])
+    for number, video in enumerate(report.videos):
+        video.title = ("[ONE] " if number > 4 else "") + video.title
+    assert coach.advise(report).game == "untagged"
