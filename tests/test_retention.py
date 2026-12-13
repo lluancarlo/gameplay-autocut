@@ -8,6 +8,7 @@ from src import config, retention, youtube
 from src.channel import Video
 
 TODAY = date(2026, 1, 28)
+START, END = date(2025, 12, 31), date(2026, 1, 27)
 
 
 def _table(names, *rows):
@@ -42,9 +43,9 @@ VIDEO = Video(video_id="abc", published="2026-01-01", length=20)
 
 def test_the_curve_and_its_figures():
     get = _Get()
-    found = retention.fetch(get, VIDEO, TODAY)
+    found = retention.fetch(get, VIDEO, START, END, TODAY)
     assert (get.asked[0]["filters"], get.asked[0]["startDate"], get.asked[0]["endDate"]) == (
-        "video==abc", "2026-01-01", "2026-01-28")
+        "video==abc", "2026-01-01", "2026-01-27")
     assert len(found.watching) == 100 and found.sources == {"SHORTS": 90, "YT_SEARCH": 10}
     assert found.viewers == {"SUBSCRIBED": [5, 80.0]}
     said = retention.summary(found, 20)
@@ -53,25 +54,32 @@ def test_the_curve_and_its_figures():
     assert said.relative == pytest.approx(0.6) and retention.summary(found, 0) is None
 
 
-def test_a_video_scheduled_ahead_is_not_asked_past_today():
+def test_the_window_is_the_periods_and_never_starts_after_its_end():
     get = _Get()
-    retention.fetch(get, Video(video_id="abc", published="2027-01-01"), TODAY)
-    assert get.asked[0]["startDate"] == "2026-01-28"
+    retention.fetch(get, VIDEO, date(2026, 1, 20), END, TODAY)
+    retention.fetch(get, Video(video_id="abc", published="2027-01-01"), START, END, TODAY)
+    assert [(p["startDate"], p["endDate"]) for p in (get.asked[0], get.asked[3])] == [
+        ("2026-01-20", "2026-01-27"), ("2026-01-27", "2026-01-27")]
 
 
-def test_no_curve_is_an_answer_and_is_kept_for_the_day():
+def test_no_curve_is_an_answer_and_is_kept_for_the_day_and_period():
     get = _Get(curve=False)
-    found = retention.read(get, VIDEO, TODAY)
+    assert retention.cached("abc", START, END, TODAY) is None
+    found = retention.read(get, VIDEO, START, END, TODAY)
     assert retention.summary(found, 20) is None and not found.problem
-    assert retention.read(get, VIDEO, TODAY) == found and len(get.asked) == 3
-    retention.read(get, VIDEO, date(2026, 1, 29))
-    assert len(get.asked) == 6
+    assert retention.read(get, VIDEO, START, END, TODAY) == found and len(get.asked) == 3
+    assert retention.cached("abc", START, END, TODAY) == found
+    retention.read(get, VIDEO, date(2026, 1, 20), END, TODAY)          # another period is kept beside it
+    assert len(get.asked) == 6 and retention.cached("abc", START, END, TODAY) == found
+    assert retention.cached("abc", START, END, date(2026, 1, 29)) is None
+    retention.read(get, VIDEO, START, END, date(2026, 1, 29))
+    assert len(get.asked) == 9 and len(retention._load_all()) == 1          # yesterday's are dropped
 
 
 def test_a_refusal_is_told_and_not_kept():
-    found = retention.read(_Get(refuse="elapsedVideoTimeRatio"), VIDEO, TODAY)
+    found = retention.read(_Get(refuse="elapsedVideoTimeRatio"), VIDEO, START, END, TODAY)
     assert "not supported" in found.problem and not found.watching and found.sources
-    assert retention.load() == {}
+    assert retention.cached("abc", START, END, TODAY) is None
 
 
 def test_without_a_replay_the_drop_is_where_people_leave():

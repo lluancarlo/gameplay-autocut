@@ -1,18 +1,18 @@
-"""What to work on next, from the channel's own Shorts: no Qt here (channel_tab.py shows it).
+"""What to work on next, from the newest Shorts of one game: no Qt here (coach_card.py shows it).
 
-Videos are compared with the user's own typical (median) Short of the same game. The cut-offs and texts
+Their four figures are held against targets; the first one missed is the focus. The targets and texts
 are in config/coach.json; they are this app's rules of thumb, not YouTube's numbers.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from datetime import date
-from statistics import median
+from dataclasses import dataclass
 
 from . import config
-from .channel import Report, Video
+from .channel import Report, Stats, Video
+
+COUNT_MIN, COUNT_MAX, COUNT_DEFAULT = 5, 20, 10      # how many videos the user may have analyzed
 
 NAMES = {"stayed": "Stayed", "percent": "Average viewed", "likes_per_1000": "Likes per 1,000",
          "subscribers_per_1000": "Subscribers per 1,000"}
@@ -25,16 +25,29 @@ def shown(metric: str, value: float) -> str:
 
 
 @dataclass
-class Advice:
+class Score:
+    metric: str
+    name: str
+    value: float
+    target: float
+
+    @property
+    def passed(self) -> bool:
+        return self.value >= self.target
+
+
+@dataclass
+class Selection:
+    days: int                    # the report's period, 0 = all time
+    game: str
+    requested: int               # how many videos were asked for
+    videos: list[Video]          # the ones taken, newest first
+    scores: list[Score]          # in the order of config/coach.json's focuses
+    metric: str                  # the focus; "" = not enough to analyze
     headline: str
-    detail: str
-    metric: str = ""             # "" = nothing to compare yet
-    best: list[Video] = field(default_factory=list)
-    worst: list[Video] = field(default_factory=list)
-    notes: dict[str, list[str]] = field(default_factory=dict)     # by video id
-    also: str = ""               # a second line: posting gap, reach, a video to follow up
-    pool: list[Video] = field(default_factory=list)   # the Shorts best and worst were chosen from
-    game: str = ""               # their game, when the channel has more than one
+    tip: str
+    best: list[Video]            # by `metric`
+    weakest: list[Video]
 
 
 def game_of(video: Video) -> str:
@@ -43,90 +56,48 @@ def game_of(video: Video) -> str:
     return tag[1].strip().upper() if tag else ""
 
 
-def _notes(group: list[Video], min_engaged: int) -> dict[str, list[str]]:
-    stayed = median(v.stayed for v in group)
-    percent = median(v.percent for v in group)
-    views = median(v.views for v in group)
-    liked = [v.likes_per_1000 for v in group if v.engaged >= min_engaged]
-    likes = median(liked) if liked else 0.0
-    notes: dict[str, list[str]] = {}
-    for v in group:
-        found = []
-        if v.stayed < 0.75 * stayed:
-            found.append("Weak opening")
-        elif v.stayed > 1.25 * stayed:
-            found.append("Strong opening")
-        if v.percent >= 100 and v.percent > 1.15 * percent:
-            found.append("Replayed")
-        if likes and v.engaged >= min_engaged and v.likes_per_1000 > 1.5 * likes and v.views < views:
-            found.append("Liked, few views")
-        if found:
-            notes[v.video_id] = found
-    return notes
+def period_days(report: Report) -> int:
+    """The days of the report's period; 0 is all time."""
+    return 0 if report.all_time else (report.end - report.start).days + 1
 
 
-def _also(report: Report, groups: list[list[Video]], rules: dict, today: date) -> str:
-    """The one most pressing thing besides the focus: a posting gap, falling reach, a hit, rising reach."""
-    if report.last_upload and not report.scheduled:
-        days = (today - date.fromisoformat(report.last_upload)).days
-        if days > rules["quiet_days"]:
-            return rules["quiet"].format(days=days)
-    change = None
-    before = report.previous
-    if before is not None and before.views >= rules["reach_min_views"]:
-        change = 100.0 * (report.shorts.views - before.views) / before.views
-    if change is not None and change <= -rules["reach_change_percent"]:
-        return rules["falling"].format(change=f"{-change:.0f}")
-    hits = []
-    for group in groups:
-        if len(group) >= rules["min_per_game"]:
-            typical = median(v.views for v in group)
-            hits += [(v.views / typical, v) for v in group if typical and v.views >= rules["breakout_times"] * typical]
-    if hits:
-        times, video = max(hits, key=lambda h: h[0])
-        title = " ".join(w for w in video.title.split() if not w.startswith("#"))[:60]
-        return rules["breakout"].format(title=title, times=f"{times:.0f}")
-    if change is not None and change >= rules["reach_change_percent"]:
-        return rules["rising"].format(change=f"{change:.0f}")
-    return ""
+def _public_shorts(report: Report) -> list[Video]:
+    """Newest first."""
+    return sorted((v for v in report.videos if v.short and v.privacy == "public"),
+                  key=lambda v: v.published_at or v.published, reverse=True)
 
 
-def advise(report: Report, today: date | None = None) -> Advice:
+def games(report: Report) -> list[str]:
+    """The games the public Shorts are tagged with ("" = untagged), the newest Short's first."""
+    return list(dict.fromkeys(game_of(v) for v in _public_shorts(report)))
+
+
+def _together(videos: list[Video]) -> Stats:
+    """The videos as one: the counts added up, the percentage viewed weighted by views."""
+    views = sum(v.views for v in videos)
+    return Stats(views=views, engaged=sum(v.engaged for v in videos),
+                 percent=sum(v.percent * v.views for v in videos) / views if views else 0.0,
+                 likes=sum(v.likes for v in videos), subscribers=sum(v.subscribers for v in videos))
+
+
+def select(report: Report, game: str, count: int) -> Selection:
+    """The newest `count` public Shorts of `game` with enough views, and what they say."""
     rules = config.load("coach")
-    today = today or date.today()
-    shorts = [v for v in report.videos if v.short]
-    judged = [v for v in shorts if v.views >= rules["min_views"]]
-    by_game: dict[str, list[Video]] = {}
-    for video in judged:
-        by_game.setdefault(game_of(video), []).append(video)
-    also = _also(report, list(by_game.values()), rules, today)
+    videos = [v for v in _public_shorts(report) if game_of(v) == game and v.views >= rules["min_views"]][:count]
+    days = period_days(report)
+    if len(videos) < rules["min_shorts"]:
+        said = rules["not_enough"]
+        tip = said["tip"].format(count=len(videos), needed=rules["min_shorts"], min_views=rules["min_views"])
+        return Selection(days, game, count, videos, [], "", said["headline"], tip, [], [])
 
-    def only(case: str, **values) -> Advice:
-        return Advice(rules[case]["headline"], rules[case]["tip"].format(**values), also=also)
+    total = _together(videos)
+    scores = [Score(f["metric"], NAMES[f["metric"]], getattr(total, f["metric"]), f["below"])
+              for f in rules["focuses"]]
+    missed = next((f for f, score in zip(rules["focuses"], scores) if not score.passed), None)
+    metric, said = (missed["metric"], missed) if missed else ("stayed", rules["healthy"])
 
-    if not report.videos:
-        return only("no_views" if report.last_upload or report.scheduled else "first_shorts")
-    if not shorts:
-        return only("long_only")
-    if len(judged) < rules["min_shorts"] or not report.shorts.views:
-        return only("not_enough", count=len(judged), needed=rules["min_shorts"], min_views=rules["min_views"])
-
-    focus = next((f for f in rules["focuses"] if getattr(report.shorts, f["metric"]) < f["below"]), None)
-    if focus is None:
-        metric, headline, detail = "stayed", rules["healthy"]["headline"], rules["healthy"]["tip"]
-    else:
-        metric, headline = focus["metric"], focus["headline"]
-        detail = f"{NAMES[metric]} is {shown(metric, getattr(report.shorts, metric))} across your Shorts. {focus['tip']}"
-    detail += f" (From {len(judged)} Shorts: a hint, not proof.)"
-
-    # Best and weakest from one game, the one with the most Shorts: games do not compare with each other.
-    game, pool = max(by_game.items(), key=lambda g: len(g[1]))
-    ranked = [v for v in pool if metric in ("stayed", "percent") or v.engaged >= rules["min_engaged"]]
+    ranked = [v for v in videos if metric in ("stayed", "percent") or v.engaged >= rules["min_engaged"]]
     ranked.sort(key=lambda v: getattr(v, metric), reverse=True)
-    count = min(3, len(ranked) // 2)                    # never the same video on both sides
-    notes: dict[str, list[str]] = {}
-    for group in by_game.values():
-        if len(group) >= rules["min_per_game"]:
-            notes.update(_notes(group, rules["min_engaged"]))
-    return Advice(headline, detail, metric, ranked[:count], ranked[::-1][:count], notes, also, pool,
-                  (game or "untagged") if len(by_game) > 1 else "")
+    side = min(3, len(ranked) // 2)                    # never the same video on both sides
+    return Selection(days, game, count, videos, scores, metric, said["headline"], said["tip"],
+                     ranked[:side], ranked[::-1][:side])
