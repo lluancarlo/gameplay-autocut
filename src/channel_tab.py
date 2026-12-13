@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import ai_coach, channel, coach, retention, theme, video_io, youtube
+from .cooldown import Cooldown
 from .steps import JobRunner, Prefs, Step, _elastic, _primary
 
 # (heading, what it shows, the text of a number, tooltip); the three to improve are marked ★
@@ -188,15 +189,15 @@ def _read_curves(creds, report: channel.Report, log, cancel: video_io.Canceller)
 
 
 class ChannelTab(Step):
-    settings_requested = Signal()       # the account lives in Settings
-
-    def __init__(self, prefs: Prefs) -> None:
+    def __init__(self, prefs: Prefs, cooldown: Cooldown | None = None) -> None:
         super().__init__()
         self.prefs = prefs
         prefs.register("youtube/report_days", 28, int)
         self.report: channel.Report | None = None
         self.runner = JobRunner(self)
         self.runner.message.connect(lambda line: self.status.setText(line))
+        self.cooldown = cooldown or Cooldown(self)
+        self.cooldown.changed.connect(self._gate_refresh)
 
         self.ai_runner = JobRunner(self)            # apart: the numbers show while the AI is still thinking
         self.ai_runner.message.connect(lambda line: self.ai_label.setText(escape(line)))
@@ -221,17 +222,12 @@ class ChannelTab(Step):
             self.kind_combo.addItem(name, kind)
         self.kind_combo.currentIndexChanged.connect(lambda _i: self._show())
         top.addWidget(self.kind_combo)
-        settings_button = QPushButton("Settings…")
-        settings_button.setIcon(theme.icon("fa6s.gear"))
-        settings_button.setToolTip("The YouTube account: Settings")
-        settings_button.clicked.connect(self.settings_requested.emit)
-        top.addWidget(settings_button)
         self.export_button = QPushButton("Export CSV…")
         self.export_button.setIcon(theme.icon("fa6s.file-export"))
         self.export_button.clicked.connect(self._export)
         top.addWidget(self.export_button)
         self.refresh_button = _primary("Refresh")
-        self.refresh_button.clicked.connect(self.refresh)
+        self.refresh_button.clicked.connect(self._refresh_clicked)
         top.addWidget(self.refresh_button)
 
         tiles = QHBoxLayout()
@@ -328,11 +324,16 @@ class ChannelTab(Step):
         layout.addWidget(self.status)
         self._show()
         self._restore()
+        self._gate_refresh()
 
     def _days_changed(self, _index: int) -> None:
         self.prefs.set("youtube/report_days", self.days_combo.currentData())
         if self.report is not None:
-            self.refresh()
+            self._refresh_clicked()          # a read like any other
+
+    def _refresh_clicked(self) -> None:
+        self.cooldown.start()
+        self.refresh()
 
     def refresh(self) -> None:
         if self.runner.busy():
@@ -347,7 +348,7 @@ class ChannelTab(Step):
             return report
 
         self.runner.start(job, cancel, self._fetched, self._failed)
-        self._busy(True)
+        self._busy()
 
     def _fetched(self, report: channel.Report) -> None:
         channel.save_report(report)
@@ -409,22 +410,28 @@ class ChannelTab(Step):
         if self._ai_for is not self.report:
             self.ask_ai()
 
-    def _busy(self, on: bool) -> None:
+    def _gate_refresh(self) -> None:
+        """Refresh and the period both read YouTube: closed during a read and the pause after it."""
+        free = not self.runner.busy() and not self.cooldown.remaining()
         for widget in (self.refresh_button, self.days_combo):
-            widget.setEnabled(not on)
-        self.export_button.setEnabled(not on and bool(self._videos()))
+            widget.setEnabled(free)
+        self.refresh_button.setText(self.cooldown.label())
+
+    def _busy(self) -> None:
+        self._gate_refresh()
+        self.export_button.setEnabled(not self.runner.busy() and bool(self._videos()))
 
     def show_report(self, report: channel.Report) -> None:
         self.report = report
         self._show()
-        self._busy(False)
+        self._busy()
 
     def _failed(self, error: str) -> None:
         self.ai_runner.stop()
         self.ai_label.setVisible(False)
         self.report = None              # not the numbers of another period under this one's name
         self._show()
-        self._busy(False)
+        self._busy()
         self.status.setText(f"⚠ {error}")
         self.status.setToolTip(error)
 
