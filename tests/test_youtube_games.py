@@ -380,3 +380,20 @@ def test_the_same_day_warning_names_the_videos_that_clash(app, ini, tmp_path, mo
     assert tab._clashes(picked) == ['Thu 01 Jan: "Title 0", "Scheduled one" (already on the channel)']
     tab.rows[rows["Title 2"]].publish_at = "2099-01-02T20:00"     # two of the picked ones on one day
     assert tab._clashes(picked)[1] == 'Fri 02 Jan: "Title 1", "Title 2"'
+
+
+def test_no_game_packs_and_old_ids_in_settings_do_not_crash(app, ini, tmp_path, monkeypatch):
+    from src import games, steps
+
+    ini.write_text("[app]\ngame=minecraft\n[youtube]\nminecraft\\pattern=x\n", encoding="utf-8")
+    monkeypatch.setattr(games, "BUILTIN_DIR", tmp_path / "none")
+    monkeypatch.setattr(games, "USER_DIR", tmp_path / "none-either")
+    games.reload()
+    try:
+        prefs, tab = _tab("minecraft")
+        assert set(prefs.post_settings("gta6")) >= {"pattern", "tags"}
+        assert set(prefs.post_settings("minecraft")) >= {"pattern", "tags"}
+        tab._count_title()
+        steps.Prefs().post_settings(None)
+    finally:
+        games.reload()

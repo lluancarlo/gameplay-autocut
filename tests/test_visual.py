@@ -89,9 +89,24 @@ def test_dedupe_merges_touching_moments_and_drops_lookalikes():
     moments = [_moment(10, 20, 50, "vehicle"), _moment(22, 30, 40, "vehicle"),   # touching: merged
                _moment(60, 70, 30, "vehicle"),                                   # looks like the first: dropped
                _moment(120, 130, 20, "vehicle"),                                 # looks different: kept
-               _moment(40, 50, 10, "unlabelled")]
+               _moment(40, 50, 10, "unlabelled")]                                # another label, same look: dropped
     out = engine._dedupe(moments, per_second, cfg)
-    assert sorted((m.start, m.end) for m in out) == [(10, 30), (40, 50), (120, 130)]
+    assert sorted((m.start, m.end) for m in out) == [(10, 30), (120, 130)]
+
+
+def test_dedupe_ignores_labels_but_keeps_far_lookalikes_and_marked_moments():
+    cfg = {"visual": {"merge_gap_s": 5, "dedupe_cos": 0.95, "dedupe_window_s": 120}, "clip": {"max": 30}}
+    per_second = np.zeros((1000, 2))
+    per_second[:, 0] = 1
+    touching = [_moment(10, 20, 50, "vehicle"), _moment(22, 30, 40, "combat")]
+    merged = engine._dedupe(touching, per_second, cfg)
+    assert [(m.start, m.end, m.label) for m in merged] == [(10, 30, "vehicle")]   # the stronger one's label
+    far = [_moment(10, 20, 50, "vehicle"), _moment(500, 510, 40, "vehicle")]      # same look, 8 minutes later
+    assert len(engine._dedupe(far, per_second, cfg)) == 2
+    marked = _moment(22, 30, 40, "combat")
+    marked.marked = 31.0
+    out = engine._dedupe([_moment(10, 20, 50, "vehicle"), marked], per_second, cfg)
+    assert [m.marked for m in out] == [31.0]          # the marked one is never merged; it wins over a lookalike
 
 
 def test_lead_in_starts_before_the_picture_shows_it():

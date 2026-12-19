@@ -2,7 +2,7 @@
 
 Developer tooling: none of this is in the app or the .exe.
 
-    python tools/menu_detector.py train                 # train-split recordings -> config/menus/gta6.npz
+    python tools/menu_detector.py train                 # train-split recordings -> config/games/gta6/menus.npz
     python tools/menu_detector.py --game wardogs train-sparse   # sparse frame labels (1 frame / 25 s)
     python tools/menu_detector.py test                  # score it on the tune split, against today's menu score
     python tools/menu_detector.py test --rec gta6-sample-01 --show
@@ -343,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--game", default="gta6")
     parser.add_argument("--edge", type=float, default=1.0, help="Seconds around each label edge left out.")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("train", help="Fit on the train split and write config/menus/<game>.npz.")
+    sub.add_parser("train", help="Fit on the train split and write config/games/<game>/menus.npz.")
     sp = sub.add_parser("train-sparse", help="Fit on sparse frame labels (frames cut from the videos, 1 per 25 s).")
     sp.add_argument("--frames-dir", nargs="*", help="recording=dir of already cut frames, to skip the ffmpeg pass.")
     t = sub.add_parser("test", help="Score the detector (default: the tune split).")

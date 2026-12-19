@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget,
 )
 
-from . import analysis, channel, coach, retention, theme, video_io, youtube
+from . import analysis, channel, coach, games, learning, retention, theme, video_io, youtube
 from .coach_card import CoachCard, when
 from .cooldown import Cooldown
 from .steps import JobRunner, Prefs, Step, _elastic, _primary
@@ -175,6 +175,57 @@ def curve_text(curve: retention.Retention, length: float) -> str:
     return "\n".join(lines)
 
 
+def game_name(game_id: str) -> str:
+    if game_id == learning.ALL:
+        return "All games"
+    try:
+        return games.get(game_id).name
+    except Exception:  # noqa: BLE001 -- a game pack that went away: its id still says which
+        return game_id
+
+
+def learn_from(creds, report: channel.Report, log, cancelled) -> None:
+    """Learning judges every short on its whole life, whatever period is on screen: it gets the all-time
+    numbers (one more read when the period is not already all time, kept as that period's report too).
+    If that read fails, what was learned before stays."""
+    try:
+        whole = report if report.all_time else channel.fetch(creds, 0, log, cancelled)
+        if whole is not report:
+            channel.save_report(whole)
+        learning.update(whole)
+    except Exception:  # noqa: BLE001 -- learning is extra: the report is shown without it
+        pass
+
+
+class LearningCard(theme.Card):
+    """What the channel's results taught the analysis (learning.py), one lesson a line with its effect."""
+
+    def __init__(self) -> None:
+        super().__init__("What works on your channel")
+        self.text = theme.muted(QLabel())
+        self.text.setWordWrap(True)
+        self.text.setTextFormat(Qt.TextFormat.PlainText)
+        _elastic(self.text)
+        self.body.addWidget(self.text)
+        self.setToolTip("Learned after each Refresh from your shorts made with this app: what was in the clip "
+                        "against how it did. It nudges the next analyses. Switch it off or reset it in Settings.")
+        self.refresh()
+
+    def lines(self) -> list[str]:
+        state = learning.load()
+        lines = [learning.status()]
+        if not learning.enabled():
+            return lines
+        for game, found in (state.get("models") or {}).items():
+            lessons = found.get("lessons") or []
+            lines.append(f"{game_name(game)} ({found.get('shorts', 0)} shorts):")
+            lines += [f"  • {lesson}" for lesson in lessons] or ["  • Nothing stands out yet: no changes."]
+        return lines
+
+    def refresh(self) -> None:
+        self.text.setText("\n".join(self.lines()))
+
+
 class ChannelTab(Step):
     def __init__(self, prefs: Prefs, cooldown: Cooldown | None = None) -> None:
         super().__init__()
@@ -250,6 +301,9 @@ class ChannelTab(Step):
         self.card.asked.connect(self.analyze)
         self.ai_runner.message.connect(self.card.progress)
         layout.addWidget(self.card)
+
+        self.lessons = LearningCard()
+        layout.addWidget(self.lessons)
 
         self.table = QTableWidget(0, len(COLUMNS))
         # two-line headings where it saves width: the titles need the room
@@ -358,13 +412,17 @@ class ChannelTab(Step):
         cancel = video_io.Canceller()
 
         def job(log, _progress):
-            return channel.fetch(youtube.credentials(), days, log, lambda: cancel.cancelled)
+            creds = youtube.credentials()
+            report = channel.fetch(creds, days, log, lambda: cancel.cancelled)
+            learn_from(creds, report, log, lambda: cancel.cancelled)
+            return report
 
         self.runner.start(job, cancel, self._fetched, self._failed)
         self._busy()
 
     def _fetched(self, report: channel.Report) -> None:
         channel.save_report(report)
+        self.lessons.refresh()
         if report.days == self.days_combo.currentData():     # not if the period changed meanwhile
             self.show_report(report)
         else:
@@ -529,6 +587,7 @@ class ChannelTab(Step):
         self.detail.setVisible(video is not None)
         # The narrowest window has room for the advice or for one video's curve, not both.
         self.card.setVisible(video is None and self.report is not None)
+        self.lessons.setVisible(video is None)
         if video is None:
             return
         self.detail_title.setText(video.title)
@@ -592,6 +651,10 @@ class ChannelTab(Step):
             self.status.setText(f"⚠ Could not write the file: {error}")
             return
         self.status.setText(f"Saved {chosen}")
+
+    def refresh_learning(self) -> None:
+        """Settings changed learning (switched, reset): show it."""
+        self.lessons.refresh()
 
     # -- Step
 

@@ -85,17 +85,16 @@ def group(tags: dict, members: list[str]) -> tuple[np.ndarray, list[str]]:
     return values, labels
 
 
-def groups_for(cfg: dict, game: str | None) -> dict[str, list[str]]:
-    """The sound groups for one game: `cfg["games"][game]["sound_groups"]` replaces only the groups it names
-    (an empty list silences a group; it stays defined so its curve is simply flat)."""
-    over = ((cfg.get("games") or {}).get(game or "") or {}).get("sound_groups") or {}
-    return {**cfg["sound_groups"], **over}
+def groups_for(cfg: dict, game: str | None = None) -> dict[str, list[str]]:
+    """The sound groups of `cfg` (games.moments_config, where a pack already replaced the groups it names;
+    an empty list silences a group, which stays defined so its curve is simply flat). `game` is unused."""
+    return dict(cfg["sound_groups"])
 
 
-def density_settings(cfg: dict, game: str | None) -> dict:
-    """`sound_density` ({window_s, threshold, weight}), with the game's own override; weight 0 means off."""
-    over = ((cfg.get("games") or {}).get(game or "") or {}).get("sound_density") or {}
-    return {"window_s": 5, "threshold": 0.3, "weight": 0.0, **(cfg.get("sound_density") or {}), **over}
+def density_settings(cfg: dict, game: str | None = None) -> dict:
+    """`sound_density` ({window_s, threshold, weight}) of `cfg` (games.moments_config, the pack's override
+    merged in), with defaults; weight 0 means off. `game` is unused."""
+    return {"window_s": 5, "threshold": 0.3, "weight": 0.0, **(cfg.get("sound_density") or {})}
 
 
 def density(probs: np.ndarray, window_s: int = 5, threshold: float = 0.3) -> np.ndarray:

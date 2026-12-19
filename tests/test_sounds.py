@@ -3,30 +3,31 @@ from pathlib import Path
 
 import numpy as np
 
+from src import games
 from src.moments import sounds
 
 CFG = json.loads((Path(__file__).resolve().parents[1] / "config" / "moments.json").read_text(encoding="utf-8"))
 
 
 def test_gta6_groups_unchanged():
-    assert sounds.groups_for(CFG, "gta6") == CFG["sound_groups"]
-    assert sounds.groups_for(CFG, None) == CFG["sound_groups"]
-    assert sounds.density_settings(CFG, "gta6")["weight"] == 0
+    cfg = games.moments_config("gta6")
+    assert sounds.groups_for(cfg, "gta6") == CFG["sound_groups"]
+    assert sounds.groups_for(games.moments_config(None), None) == CFG["sound_groups"]
+    assert sounds.density_settings(cfg, "gta6")["weight"] == 0
 
 
-def test_override_replaces_only_named_groups():
-    cfg = {"sound_groups": {"a": ["x"], "b": ["y"]}, "games": {"g": {"sound_groups": {"a": [], "b": ["z"]}}}}
-    assert sounds.groups_for(cfg, "g") == {"a": [], "b": ["z"]}
-    cfg["games"]["g"]["sound_groups"] = {"a": []}
+def test_groups_are_the_configs_own():
+    cfg = {"sound_groups": {"a": [], "b": ["y"]}}
     assert sounds.groups_for(cfg, "g") == {"a": [], "b": ["y"]}
-    assert sounds.groups_for(cfg, "other") == cfg["sound_groups"]
+    assert sounds.density_settings({}, "g") == {"window_s": 5, "threshold": 0.3, "weight": 0.0}
 
 
 def test_wardogs_profile():
-    groups = sounds.groups_for(CFG, "wardogs")
+    cfg = games.moments_config("wardogs")
+    groups = sounds.groups_for(cfg, "wardogs")
     assert groups["siren"] == [] and "Helicopter" in groups["vehicle"]
     assert groups["gunfire"] == CFG["sound_groups"]["gunfire"]
-    assert 0 < sounds.density_settings(CFG, "wardogs")["weight"] < 1
+    assert 0 < sounds.density_settings(cfg, "wardogs")["weight"] < 1
 
 
 def test_empty_group_is_flat():

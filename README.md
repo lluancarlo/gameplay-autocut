@@ -33,7 +33,7 @@ The window has two sections. **Creation** takes a recording to finished reels, s
 ### Creation
 
 1. **Analyze**: choose or drop a recording, or reopen a recent one (it plays right there),
-   pick the game (GTA 6, WarDogs or Other game), then **Find clips** (the language of the titles and the minimum AI score, 5–10, are in
+   pick the game (GTA 6, WarDogs or Other game), then **Find clips** (the language of the titles and the minimum AI score, 0–10, are in
    Settings). Gameplay AutoCut listens to the
    audio, looks at the picture 10 times a second and reads text on screen; a local
    AI then watches every candidate and scores it 0–10, with a title and a
@@ -248,7 +248,7 @@ app's folder and nothing is left behind.
 | PySide6, QtAwesome | the window and its icons |
 | google-auth-oauthlib | signing in to YouTube and uploading |
 
-Tuning lives in `config/moments.json` and `config/shorts.json`; the supported games in `config/games.json`. The design notes
+Tuning lives in `config/moments.json` and `config/shorts.json`; the game packs in `config/games/<id>/game.json` (add your own in `cache/games/<id>/`). The design notes
 are in [`docs/ai-highlights/`](docs/ai-highlights/).
 
 ## Command line

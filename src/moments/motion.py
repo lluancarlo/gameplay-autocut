@@ -18,14 +18,17 @@ supports vehicle / destruction labels when sound or vision agree.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
 from .. import video_io
 
 WIDTH = 320
+CACHE = "motion-v1.json"   # every window measured, by its bounds and settings: a reopened recording is instant
 
 
 @dataclass
@@ -99,6 +102,29 @@ def measure(stack: np.ndarray, fps: float, step: int = 8) -> Motion:
     return Motion(np.array(camera), np.array(local), fps)
 
 
-def window(path, start: float, end: float, fps: float, aspect: float, cancel: video_io.Canceller) -> Motion:
+def _stored(file: Path | None) -> dict:
+    """The motion cache; empty when there is none or it cannot be read (a half-written file is measured again)."""
+    if file is None or not file.is_file():
+        return {}
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def window(path, start: float, end: float, fps: float, aspect: float, cancel: video_io.Canceller,
+           cache: Path | None = None) -> Motion:
+    """The motion of [start, end); with `cache` (the analysis folder) each window is measured only once."""
     height = max(2, int(round(WIDTH / max(aspect, 0.1) / 2)) * 2)
-    return measure(frames(path, start, end, fps, height, cancel), fps)
+    key = f"{start:.3f}-{end:.3f}|{fps:g}fps|{WIDTH}x{height}"
+    file = cache / CACHE if cache is not None else None
+    store = _stored(file)
+    if key in store:
+        kept = store[key]
+        return Motion(np.array(kept["camera"], dtype=float), np.array(kept["local"], dtype=float), kept["fps"])
+    measured = measure(frames(path, start, end, fps, height, cancel), fps)
+    if file is not None:
+        store[key] = {"camera": measured.camera.tolist(), "local": measured.local.tolist(), "fps": measured.fps}
+        file.write_text(json.dumps(store), encoding="utf-8")
+    return measured

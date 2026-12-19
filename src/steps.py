@@ -80,6 +80,22 @@ def upload_title(clip, edits: dict) -> str:
     return _typed_title(clip, edits) or (clip[4] or {}).get("title") or clip[3]
 
 
+def fingerprints(analysis, clips, rendered: dict) -> dict[Path, dict]:
+    """What was in each rendered clip (by its file), for learning what works on the channel (learning.py)."""
+    from . import learning
+
+    menus = getattr(analysis, "menus", None)
+    found = {}
+    for start, end, _peak, label, ai in clips:
+        if (start, end) in rendered:
+            kept = sum(b - a for a, b in subtract(start, end, menus)) if menus else end - start
+            try:
+                found[rendered[(start, end)]] = learning.fingerprint(analysis, start, end, label, ai or {}, kept=kept)
+            except Exception:  # noqa: BLE001 -- a fingerprint is extra: never spoil a finished render
+                pass
+    return found
+
+
 def _elastic(label: QLabel) -> QLabel:
     """Long paths in a label must not set the window's minimum width."""
     label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -143,7 +159,9 @@ class Prefs:
         """A game's "Youtube posts" settings: "pattern", "prefix", "tags", "description" and "upper".
         No game means the default one, and an unknown id "other" (games.get)."""
         game = games.get(game).id
-        return {field: self.get(f"youtube/{game}/{field}") for field in youtube.template_defaults(game)}
+        # A game that was not in the list when the settings were registered gets its file defaults.
+        return {field: self.values.get(f"youtube/{game}/{field}", value)
+                for field, value in youtube.template_defaults(game).items()}
 
     def set(self, key: str, value) -> None:
         self.values[key] = value
@@ -2111,7 +2129,8 @@ class ShortsStep(Step):
         typed = {self.rendered[c[:2]].name for c in self.clips if c[:2] in self.rendered and _typed_title(c, edits)}
         try:
             reviews = {self.rendered[c[:2]]: c[4] or {} for c in self.clips if c[:2] in self.rendered}
-            youtube.record_render(self.analysis.game, rendered, retitled=typed, reviews=reviews)
+            youtube.record_render(self.analysis.game, rendered, retitled=typed, reviews=reviews,
+                                  moments=fingerprints(self.analysis, self.clips, self.rendered))
         except OSError:
             pass
 

@@ -51,13 +51,13 @@ def test_detector_roundtrip_and_encoder_check(tmp_path):
     rng = np.random.default_rng(0)
     w = rng.normal(size=vision.DIM).astype(np.float32)
     det = menus.Detector("game", w, -0.5, vision.ENCODER_ID, {"recordings": ["a", "b"]})
-    menus.save(det, tmp_path)
-    back = menus.load("game", tmp_path)
+    assert menus.save(det, tmp_path / "game") == tmp_path / "game" / "menus.npz"
+    back = menus.load("game", tmp_path / "game")
     assert np.allclose(back.weights, w) and back.bias == pytest.approx(-0.5) and back.info["recordings"] == ["a", "b"]
-    assert menus.load("other", tmp_path) is None
-    menus.save(menus.Detector("old", w, 0.0, "not-this-encoder", {}), tmp_path)
+    assert menus.load("other", tmp_path / "other") is None
+    menus.save(menus.Detector("old", w, 0.0, "not-this-encoder", {}), tmp_path / "old")
     with pytest.raises(menus.DetectorMismatch):
-        menus.load("old", tmp_path)
+        menus.load("old", tmp_path / "old")
 
 
 def test_detect_on_embeddings():

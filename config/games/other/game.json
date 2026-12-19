@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "_note": "Game pack: any other game. Nothing special: config/moments.json as it is, no menu detector (menus are only pushed down in the score), no rules. Copy this folder to start a pack for a new game.",
+  "name": "Other game",
+  "judge_name": "video game",
+  "webcam": null,
+  "moments": {},
+  "rules": []
+}
