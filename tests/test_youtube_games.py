@@ -363,3 +363,20 @@ def test_remove_from_list_asks_first_and_keeps_the_file(app, ini, tmp_path, monk
     tab.remove_button.click()
     assert _titles(tab) == ["Title 0"] and (tmp_path / "r1.mp4").is_file()
     assert [s.title for s in youtube.VideoList.load().shorts] == ["Title 0"]
+
+
+def test_the_same_day_warning_names_the_videos_that_clash(app, ini, tmp_path, monkeypatch):
+    _prefs, tab = _tab()
+    _open(tab, tmp_path, 3)
+    _signed_in(monkeypatch, [_item("soon", "Scheduled one", privacy="private", publish_at="2099-01-01T12:00:00Z")])
+    run = _held(tab, monkeypatch)
+    tab.sync()
+    run()
+    rows = {tab.rows[r].title: r for r in range(len(tab.rows))}
+    tab.rows[rows["Title 0"]].publish_at = "2099-01-01T18:00"     # with the channel's video
+    tab.rows[rows["Title 1"]].publish_at = "2099-01-02T18:00"     # alone
+    tab.rows[rows["Title 2"]].publish_at = "2099-01-03T18:00"
+    picked = [rows["Title 0"], rows["Title 1"], rows["Title 2"]]
+    assert tab._clashes(picked) == ['Thu 01 Jan: "Title 0", "Scheduled one" (already on the channel)']
+    tab.rows[rows["Title 2"]].publish_at = "2099-01-02T20:00"     # two of the picked ones on one day
+    assert tab._clashes(picked)[1] == 'Fri 02 Jan: "Title 1", "Title 2"'

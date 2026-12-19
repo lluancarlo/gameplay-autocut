@@ -67,9 +67,9 @@ def test_caption_at_the_playhead():
     groups = captions.chunks(ws)
     assert captions.caption_at(groups, [], 1.6) == [("UM", False), ("DOIS", True)]
     assert captions.caption_at(groups, [], 5.0) is None
-    lines = captions.game_lines([{"t": 3.0, "text": "Hello"}])
+    lines = captions.game_lines([Word(2.5, 3.5, "Hello", "en")])
     assert captions.caption_at(groups, lines, 3.0) == [("HELLO", False)]
-    assert captions.caption_at(groups, captions.game_lines([{"t": 1.5, "text": "Hello"}]), 1.6)[1] == ("DOIS", True)
+    assert captions.caption_at(groups, captions.game_lines([Word(1.0, 2.0, "Hello", "en")]), 1.6)[1] == ("DOIS", True)
 
 
 def _drawn(**what):

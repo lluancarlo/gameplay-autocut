@@ -44,21 +44,28 @@ def test_voice_captions_highlight_each_word(tmp_path):
 from src.reel_elements import CAPTION_DEFAULT, TextStyle
 
 
-def test_game_subtitles_merge_and_clip():
-    subs = [{"t": 10, "text": "Oi"}, {"t": 12, "text": "Oi"}, {"t": 30, "text": "Tchau"}]
-    lines = captions.game_lines(subs)
-    assert [l.text for l in lines] == ["Oi", "Tchau"]
-    assert lines[0].end == 13
+def test_game_lines_come_from_the_heard_words_a_few_at_a_time():
+    heard = words("hey you get in the car", start=10) + [Word(30, 30.4, "go", "en")]
+    lines = captions.game_lines(heard)
+    assert [l.text for l in lines] == ["hey you get in", "the car", "go"]
+    assert (lines[0].start, lines[0].end) == (10, 12)            # ends where the next line starts
+    assert lines[2].end == pytest.approx(30.9)                    # the last word, held half a second
     assert len(captions.game_events(lines, [], [(25, 40)], 0, CAPTION_DEFAULT)) == 1
 
 
-def test_game_subtitles_follow_the_style_and_give_way_to_the_voice():
+def test_game_lines_follow_the_style_and_give_way_to_the_voice():
     style = TextStyle(x=200, y=900, size=50)
-    lines = captions.game_lines([{"t": 10, "text": "Oi"}])                      # 9 .. 11
+    lines = captions.game_lines([Word(9.0, 10.5, "Oi", "en")])                 # 9 .. 11
     events = captions.game_events(lines, [Word(9.5, 10.0, "eu", "pt")], [(0, 20)], 0, style)
     assert [e.split(",")[1:4] for e in events] == [["0:00:09.00", "0:00:09.50", "Voice"],
                                                    ["0:00:10.00", "0:00:11.00", "Voice"]]
-    assert all(e.endswith("{\pos(200,900)}OI") for e in events)
+    assert all(e.endswith(r"{\pos(200,900)}OI") for e in events)              # one colour: no yellow word
+
+
+def test_game_dialogue_is_captioned_with_nothing_on_screen(tmp_path):
+    path = captions.write(tmp_path / "g.ass", 0, 10, caption=CAPTION_DEFAULT, game_words=words("get out", start=2))
+    events = [l for l in path.read_text(encoding="utf-8").splitlines() if l.startswith("Dialogue")]
+    assert len(events) == 1 and events[0].endswith("GET OUT") and "00FFFF" not in events[0]
 
 
 def test_nothing_to_caption_writes_nothing(tmp_path):

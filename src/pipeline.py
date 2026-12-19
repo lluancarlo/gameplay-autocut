@@ -389,7 +389,7 @@ def make_shorts(
     mode: str = "bars",
     edits: dict[str, reel_elements.ReelEdits] | None = None,
     words: list | None = None,
-    subtitles: list | None = None,
+    game_words: list | None = None,
     voice_track: int | None = None,
     log: Log = _ignore,
     progress: Progress = _ignore,
@@ -439,7 +439,7 @@ def make_shorts(
         title = (reel_edits.title if reel_edits and reel_edits.title is not None else item.get("title")) or ""
         short.captions = caption_files.write(
             library.folder(source) / "captions" / f"{dest.stem}.ass", start, end, caption=template.caption,
-            voice_words=words, subtitles=subtitles, offset=short.teaser, pieces=short.pieces)
+            voice_words=words, game_words=game_words, offset=short.teaser, pieces=short.pieces)
         short.title = title_art.write(library.folder(source) / "captions" / f"{dest.stem}.title.png", template.title, title)
         composer.render(source, dest, short, settings, info, mode=mode, audio_tracks=min(tracks, 4),
                         progress=share.counting(), cancel=cancel)
