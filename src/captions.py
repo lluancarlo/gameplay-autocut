@@ -4,8 +4,10 @@ Two kinds, both where and how the reel's Subtitles element says:
 
   voice   the player's words, a few at a time, the word being said in yellow
           (karaoke, from Whisper's word timings).
-  game    the game's dialogue as GTA 6 subtitles it on screen (read by OCR),
-          shown while the player is not talking, so the two never overlap.
+  game    the game's dialogue as heard (Whisper, like the voice), a few words
+          at a time in one colour, shown while the player is not talking, so
+          the two never overlap. Only the audio counts: a line the game does
+          not subtitle on screen is captioned all the same.
 
 Times are relative to the short's own timeline: `offset` shifts them when a
 teaser plays first.
@@ -109,26 +111,19 @@ def voice_events(words: list, pieces: list[tuple[float, float]], offset: float, 
     return events
 
 
-def game_lines(subtitles: list[dict], hold: float = 2.0) -> list[Line]:
-    """OCR subtitle samples (one every couple of seconds) merged into timed lines."""
-    lines: list[Line] = []
-    for sample in sorted(subtitles, key=lambda s: s["t"]):
-        text = _clean(sample["text"])
-        if lines and lines[-1].text == text and sample["t"] - lines[-1].end <= hold + 0.5:
-            lines[-1].end = sample["t"] + hold / 2
-        elif lines and sample["t"] - lines[-1].end <= 0.1 and len(lines[-1].text) + len(text) < 120 \
-                and lines[-1].end - lines[-1].start < 0.5:
-            lines[-1].text += " " + text
-        else:
-            lines.append(Line(sample["t"] - hold / 2, sample["t"] + hold / 2, text))
-    for line, following in zip(lines, lines[1:]):
-        line.end = min(line.end, following.start)     # one at a time: they share the same spot
-    return lines
-
-
 def _spoken(group: list) -> tuple[float, float]:
     """When a chunk of voice words is on screen."""
     return group[0].start, max(group[-1].end, group[-1].start + 0.4)
+
+
+def game_lines(words: list, linger: float = 0.5) -> list[Line]:
+    """The game's words as timed lines, a few words each (chunks): from the first word to the last word's
+    end, held up to `linger` s more so a short line can be read, never into the next."""
+    groups = chunks(sorted(words, key=lambda w: w.start))
+    lines = [Line(g[0].start, _spoken(g)[1] + linger, " ".join(_clean(w.text) for w in g)) for g in groups]
+    for line, following in zip(lines, lines[1:]):
+        line.end = min(line.end, following.start)     # one at a time: they share the same spot
+    return [line for line in lines if line.text]
 
 
 def game_events(lines: list[Line], words: list, pieces: list[tuple[float, float]], offset: float,
@@ -147,18 +142,18 @@ def game_events(lines: list[Line], words: list, pieces: list[tuple[float, float]
 
 
 def write(path: Path, start: float, end: float, *, caption: TextStyle | None = None,
-          voice_words: list | None = None, subtitles: list[dict] | None = None,
+          voice_words: list | None = None, game_words: list | None = None,
           offset: float = 0.0, pieces: list[tuple[float, float]] | None = None) -> Path | None:
     """The .ass for one short, or None when there is nothing to show. `pieces` are the parts of
     [start, end] the short keeps (menus cut out); times follow them. `caption` (a style) turns on the
-    voice words and the game's subtitles. The title is not here: libass draws emoji without their colours,
+    voice words and the game's. The title is not here: libass draws emoji without their colours,
     so title_art renders it."""
     pieces = pieces or [(start, end)]
     styles, events = [], []
     if caption is not None:
         styles.append(text_style("Voice", caption))
         events += voice_events(voice_words or [], pieces, offset, caption)
-        events += game_events(game_lines(subtitles or []), voice_words or [], pieces, offset, caption)
+        events += game_events(game_lines(game_words or []), voice_words or [], pieces, offset, caption)
     if not events:
         return None
     path.parent.mkdir(parents=True, exist_ok=True)

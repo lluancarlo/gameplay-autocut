@@ -59,7 +59,7 @@ class Analysis:
     voice: dict | None = None    # whose voice was heard: voice.Voice.summary()
     review: dict | None = None   # the AI review's summary: judge.review()
     player_words: list = field(default_factory=list)   # the player's words, for captions
-    subtitles: list = field(default_factory=list)      # the game's on-screen subtitles (OCR), for captions
+    game_words: list = field(default_factory=list)     # the game's dialogue as heard (Whisper), for captions
     markers: list = field(default_factory=list)        # "clipar agora" markers [{"t", "end"}]
     menus: list = field(default_factory=list)          # [start, end) seconds taken out as menus; cut from the shorts
     game: str = ""                                     # the config/games.json id the recording was analysed as
@@ -119,6 +119,17 @@ def _speech(samples, cache: Path, log, span: Span, cancel) -> tuple[str, list[Wo
     file.write_text(json.dumps({"language": language, "words": [asdict(w) for w in words], "markers": marks},
                                ensure_ascii=False), encoding="utf-8")
     return language, words, marks
+
+
+def _game_speech(samples, cache: Path, log, span: Span, cancel) -> list[Word]:
+    """The game track's dialogue, when the player's microphone has its own track: for captions."""
+    file = cache / "game-words-v1.json"
+    if file.is_file():
+        return [Word(**w) for w in json.loads(file.read_text(encoding="utf-8"))["words"]]
+    log("   📝 Transcribing the game's dialogue…")
+    _language, words, _marks = speech.transcribe(samples, log, span.counting(), cancel, markers=False)
+    file.write_text(json.dumps({"words": [asdict(w) for w in words]}, ensure_ascii=False), encoding="utf-8")
+    return words
 
 
 def _label(moment: Moment, ctx, motion_summary: dict | None = None) -> None:
@@ -687,7 +698,8 @@ def find_moments(
     if voice_index != track:
         (cache / "voice").mkdir(exist_ok=True)
         reaction_tags = _sounds(voice_samples, cache / "voice", log, whole.slice(0.22, 0.27), cancel)
-    language_code, words, marks = _speech(voice_samples, cache, log, whole.slice(0.27, 0.55), cancel)
+    split = 0.45 if voice_index != track else 0.55     # a separate microphone: the game track is transcribed too
+    language_code, words, marks = _speech(voice_samples, cache, log, whole.slice(0.27, split), cancel)
     seen = _vision(path, duration, cache, cfg.get("vision", {}), log, whole.slice(0.55, 0.72), cancel)
 
     # -- the gameplay timeline: everything below works on it until the moments are moved back -----------
@@ -739,6 +751,7 @@ def find_moments(
                      whole.slice(0.72, 0.8), cancel, profile)
     if voice_track is not None:
         heard = voice.Voice("track", voice_track, player_words=list(words),
+                            game_words=_game_speech(samples, cache, log, whole.slice(split, 0.55), cancel),
                             detail=f"your microphone, on track {voice_track + 1}")
     else:
         subtitles = screen.subtitle_seconds(n) if screen is not None else np.zeros(n)
@@ -877,8 +890,7 @@ def find_moments(
         summary["menu_skipped"] = skipped
     if screen is not None and summary is not None:
         summary["text_events"] = len(text_events)
-    subtitles = [l for l in screen.lines if l["zone"] == "subtitle"] if screen is not None else []
     return Analysis(path, duration, language_code, moments, tl.expand(curve).round(4).tolist(), cache, shown, summary,
                     voice=heard.summary(), review=review, player_words=list(heard.player_words),
-                    subtitles=subtitles, markers=marks, menus=[[a, b] for a, b in tl.menus], game=profile.id,
+                    game_words=list(heard.game_words), markers=marks, menus=[[a, b] for a, b in tl.menus], game=profile.id,
                     waveform=waveform, title_language=title_language, min_ai=min_ai)

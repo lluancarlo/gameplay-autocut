@@ -404,7 +404,7 @@ class ReelPlayer(QWidget):
         self.settings: shorts.Settings | None = None
         self.mode = "bars"
         self.template, self.title = Template(), ""
-        self._words = self._subtitles = None
+        self._words = self._game_words = None
         self._groups: list[list] = []
         self._lines: list = []
         self._editing = False          # the caption's style is being set up (set_template)
@@ -491,19 +491,19 @@ class ReelPlayer(QWidget):
         self._duration(self.player.duration())
 
     def set_template(self, template: Template, title: str = "", words: list | None = None,
-                     subtitles: list | None = None, editing: bool = False) -> None:
+                     game_words: list | None = None, editing: bool = False) -> None:
         """What the preview writes over the picture, as the render will: the template's caption (from
-        `words`, the voice words, and `subtitles`, the game's) and title (the text `title`) in their styles.
+        `words`, the voice words, and `game_words`, the game's) and title (the text `title`) in their styles.
         Call it again whenever a style, an element or the title changes; it repaints at once.
         `editing`: the caption's style is being set up, so a sample is drawn where there is no caption to see."""
         if template.caption != self.template.caption:
             self._sample_until = time.monotonic() + SAMPLE_HOLD_S
         self._editing = editing
         self.template, self.title = template, title
-        if template.caption is not None and (words is not self._words or subtitles is not self._subtitles):
-            self._words, self._subtitles = words, subtitles
+        if template.caption is not None and (words is not self._words or game_words is not self._game_words):
+            self._words, self._game_words = words, game_words
             self._groups = captions.chunks(sorted(words or [], key=lambda w: w.start))
-            self._lines = captions.game_lines(subtitles or [])
+            self._lines = captions.game_lines(game_words or [])
         self.canvas.update()
 
     def overlay_now(self) -> dict:

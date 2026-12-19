@@ -459,6 +459,25 @@ class UploadTab(Step):
     def _taken_days(self) -> set[date]:
         return {s.when().date() for s in self.videos.visible() if s.uploaded and not s.removed and s.when()}
 
+    def _clashes(self, rows: list[int]) -> list[str]:
+        """One line per day where a short in `rows` would go public with another video, naming them all."""
+        def name(short: youtube.Short) -> str:
+            return f'"{short.title or Path(short.file).name}"'
+
+        picked: dict[date, list[str]] = {}
+        for row in rows:
+            picked.setdefault(self.rows[row].when().date(), []).append(name(self.rows[row]))
+        live: dict[date, list[str]] = {}
+        for short in self.videos.visible():
+            if short.uploaded and not short.removed and short.when():
+                live.setdefault(short.when().date(), []).append(name(short) + " (already on the channel)")
+        lines = []
+        for day in sorted(picked):
+            names = picked[day] + live.get(day, [])
+            if len(names) > 1:
+                lines.append(f"{day:%a %d %b}: " + ", ".join(names))
+        return lines
+
     def _first_free_day(self) -> date:
         """Today (tomorrow once the usual hour is too close), or the day after the last video scheduled
         or posted."""
@@ -764,10 +783,11 @@ class UploadTab(Step):
         if blocked:
             QMessageBox.warning(self, APP_NAME, "Fix these first:\n\n" + "\n".join(blocked))
             return
-        days = {self.rows[r].when().date() for r in rows}
-        if len(days) < len(rows) or days & self._taken_days():
+        clashes = self._clashes(rows)
+        if clashes:
             answer = QMessageBox.question(
-                self, APP_NAME, "Some of these shorts go public on the same day. Upload anyway?",
+                self, APP_NAME, "These would go public on the same day as another video:\n\n"
+                + "\n".join(clashes) + "\n\nUpload anyway?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
                 return

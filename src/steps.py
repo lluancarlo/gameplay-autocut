@@ -1952,7 +1952,7 @@ class ShortsStep(Step):
     def _show_overlay(self) -> None:
         if self.analysis is not None and self.panel.item is not None:
             self.player.set_template(self.panel.template, self.panel.title_text(),
-                                     self.analysis.player_words, self.analysis.subtitles,
+                                     self.analysis.player_words, self.analysis.game_words,
                                      editing=self.panel.current_kind() == "caption")
 
     def _template_changed(self) -> None:
@@ -2014,7 +2014,7 @@ class ShortsStep(Step):
             return
         source, dest = self.analysis.path, self._dest()
         items = [self._item(r) for r in rows]
-        words, subtitles = self.analysis.player_words, self.analysis.subtitles
+        words, game_words = self.analysis.player_words, self.analysis.game_words
         mode, edits = self.prefs.get("framing/mode"), self.panel.edits
         voice_info = self.analysis.voice or {}
         voice_track = voice_info.get("track") if voice_info.get("mode") == "track" else None
@@ -2036,7 +2036,7 @@ class ShortsStep(Step):
 
         def job(log, progress):
             return pipeline.make_shorts(source, items, dest, settings=settings, mode=mode, edits=edits,
-                                        words=words, subtitles=subtitles,
+                                        words=words, game_words=game_words,
                                         voice_track=voice_track, log=log, progress=progress, cancel=cancel)
 
         self.render_runner.start(job, cancel, self._rendered, self._render_failed, self._render_cancelled)

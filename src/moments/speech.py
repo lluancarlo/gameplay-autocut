@@ -42,7 +42,9 @@ def _language(model, samples: np.ndarray) -> str:
     return max(allowed, key=allowed.get)
 
 
-def transcribe(samples: np.ndarray, log, progress, cancel: video_io.Canceller) -> tuple[str, list[Word], list[dict]]:
+def transcribe(samples: np.ndarray, log, progress, cancel: video_io.Canceller,
+               markers: bool = True) -> tuple[str, list[Word], list[dict]]:
+    """The language, the words, and the "clipar agora" markers (none looked for without `markers`)."""
     try:
         if not models.ensure_cuda(log):
             raise RuntimeError("no NVIDIA GPU")
@@ -65,7 +67,7 @@ def transcribe(samples: np.ndarray, log, progress, cancel: video_io.Canceller) -
         passages.append((segment.start, segment.end))
         progress(int(segment.end), int(total) + int(total) // 5)
     words = _second_language(model, samples, language, words, passages, log, cancel)
-    marks = find_markers(model, samples, words, cancel)
+    marks = find_markers(model, samples, words, cancel) if markers else []
     if marks:
         log(f"   📌 {len(marks)} \"clipar agora\" marker{'s' if len(marks) != 1 else ''}")
     progress(int(total), int(total))
