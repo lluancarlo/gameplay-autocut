@@ -1,23 +1,24 @@
 from __future__ import annotations
 
 import hashlib
-import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 
-from .. import config, games, video_io
-from .. import library
+from .. import games, learning, library, video_io
 from ..config import DATA_DIR
 from ..pipeline import Span
 from . import audio, concepts, judge, labels, menus, motion, ocr, signals, sounds, speech, vision, visual, voice
 from .labels import UNLABELLED, Evidence
 from .speech import Word
-from .timeline import Timeline
+from .timeline import Timeline, inside
 
-REASONS = {"loudness": "loud", "speech": "fast speech", "novelty": "sudden change on screen", "text": "text on screen"}
+REASONS = {"loudness": "loud", "speech": "fast speech", "novelty": "sudden change on screen", "text": "text on screen",
+           "voice": "you got loud", "dialogue": "heated dialogue", "contrast": "sudden after a calm"}
 # Sound groups whose curve is "how far above this recording's usual level", like `action`.
 RELATIVE_GROUPS = ("vehicle", "siren", "crash")
 
@@ -109,26 +110,29 @@ def _sounds(samples, cache: Path, log, span: Span, cancel) -> dict:
     return result
 
 
-def _speech(samples, cache: Path, log, span: Span, cancel) -> tuple[str, list[Word], list[dict]]:
-    file = cache / "words-v3.json"   # v3: words carry their passage's language, plus "clipar agora" markers
-    if file.is_file():
-        data = json.loads(file.read_text(encoding="utf-8"))
-        return data["language"], [Word(**w) for w in data["words"]], data.get("markers", [])
+def _speech(samples, cache: Path, log, span: Span, cancel,
+            whisper: speech.Whisper | None = None) -> tuple[str, list[Word], list[dict]]:
+    """v3: words carry their passage's language, plus "clipar agora" markers. Cached under the Whisper model's
+    name (speech.load_words): a CPU transcript is redone once the GPU model can be used."""
+    data = speech.load_words(cache, "words-v3")
+    if data is not None:
+        return data["language"], data["words"], data.get("markers", [])
+    whisper = whisper or speech.Whisper(log)
     log("   📝 Transcribing…")
-    language, words, marks = speech.transcribe(samples, log, span.counting(), cancel)
-    file.write_text(json.dumps({"language": language, "words": [asdict(w) for w in words], "markers": marks},
-                               ensure_ascii=False), encoding="utf-8")
+    language, words, marks = speech.transcribe(samples, log, span.counting(), cancel, whisper=whisper)
+    speech.save_words(cache, "words-v3", {"language": language, "words": words, "markers": marks}, whisper)
     return language, words, marks
 
 
-def _game_speech(samples, cache: Path, log, span: Span, cancel) -> list[Word]:
+def _game_speech(samples, cache: Path, log, span: Span, cancel, whisper: speech.Whisper | None = None) -> list[Word]:
     """The game track's dialogue, when the player's microphone has its own track: for captions."""
-    file = cache / "game-words-v1.json"
-    if file.is_file():
-        return [Word(**w) for w in json.loads(file.read_text(encoding="utf-8"))["words"]]
+    data = speech.load_words(cache, "game-words-v1")
+    if data is not None:
+        return data["words"]
+    whisper = whisper or speech.Whisper(log)
     log("   📝 Transcribing the game's dialogue…")
-    _language, words, _marks = speech.transcribe(samples, log, span.counting(), cancel, markers=False)
-    file.write_text(json.dumps({"words": [asdict(w) for w in words]}, ensure_ascii=False), encoding="utf-8")
+    _language, words, _marks = speech.transcribe(samples, log, span.counting(), cancel, markers=False, whisper=whisper)
+    speech.save_words(cache, "game-words-v1", {"words": words}, whisper)
     return words
 
 
@@ -145,19 +149,20 @@ def _label(moment: Moment, ctx, motion_summary: dict | None = None) -> None:
     moment.explanation = labels.explain(moment.label, moment.label2, moment.evidence, supporting)
 
 
-def _visual(seen, n: int, cfg: dict, log, zero_shot_menus: bool = True):
+def _visual(seen, n: int, cfg: dict, log, zero_shot_menus: bool = True, game: str | None = None):
     """Concept, novelty and menu curves from the embeddings, or None (sound-only analysis).
 
-    `zero_shot_menus=False` when a menu detector already took the menus out: no menu curve then."""
+    The prompt bank is the game pack's own when it has one (concepts.folder_for). `zero_shot_menus=False`
+    when a menu detector already took the menus out: no menu curve then."""
     if seen is None or "visual" not in cfg:
         return None
     try:
-        bank = concepts.load()
+        folder = concepts.folder_for(game)
+        bank = concepts.load(folder)
+        describe = concepts.describe(folder)
     except (concepts.BankMismatch, OSError, KeyError) as error:
         log(f"   ⚠️  Vision scores skipped: {error}")
         return None
-    events = json.loads((config.CONFIG_DIR / "events.json").read_text(encoding="utf-8"))["concepts"]
-    describe = {name: entry["prompts"][0] for name, entry in events.items()}
     return visual.build(seen, bank, n, cfg["visual"], describe, menus=zero_shot_menus)
 
 
@@ -273,21 +278,23 @@ def _lead_in(moment: Moment, vis, cfg: dict, n: int) -> bool:
 
 
 def _dedupe(moments: list[Moment], per_second: np.ndarray, cfg: dict, tl: Timeline | None = None) -> list[Moment]:
-    """Merge same-label moments that nearly touch, and drop same-label ones that look the same.
+    """Merge moments that nearly touch, and drop one that looks the same as a stronger one close by.
 
-    Two moments either side of a wall (a long menu, timeline.py) are never merged."""
+    Whatever their labels: the same chase heard as "vehicle" and then seen as "unusual" is still one chase.
+    Two moments either side of a wall (a long menu, timeline.py) are never merged, and a "clipar agora"
+    moment is never merged or dropped."""
     vcfg, longest = cfg["visual"], cfg["clip"]["max"]
+    window = float(vcfg.get("dedupe_window_s", 120))
     ordered = sorted(moments, key=lambda m: m.start)
     merged: list[Moment] = []
     for moment in ordered:
         last = merged[-1] if merged else None
-        if (last is not None and last.label == moment.label and moment.label != UNLABELLED
+        if (last is not None and last.marked is None and moment.marked is None
                 and moment.start - last.end < vcfg["merge_gap_s"] and moment.end - last.start <= longest
                 and not (tl is not None and tl.crosses_wall(last.start, moment.end))):
             keep = last if last.score >= moment.score else moment
             merged[-1] = Moment(last.start, moment.end, keep.peak, max(last.score, moment.score),
-                                list(dict.fromkeys(last.reasons + moment.reasons)))
-            merged[-1].label = moment.label
+                                list(dict.fromkeys(last.reasons + moment.reasons)), label=keep.label)
             continue
         merged.append(moment)
 
@@ -297,10 +304,10 @@ def _dedupe(moments: list[Moment], per_second: np.ndarray, cfg: dict, tl: Timeli
         return block / norm if norm else block
 
     kept: list[Moment] = []
-    for moment in sorted(merged, key=lambda m: -m.score):
+    for moment in sorted(merged, key=lambda m: (m.marked is None, -m.score)):
         vec = look(moment)
-        if any(k.label == moment.label and moment.label != UNLABELLED and float(look(k) @ vec) > vcfg["dedupe_cos"]
-               for k in kept):
+        if moment.marked is None and any(abs(k.peak - moment.peak) <= window and float(look(k) @ vec) > vcfg["dedupe_cos"]
+                                         for k in kept):
             continue
         kept.append(moment)
     return kept
@@ -328,7 +335,7 @@ def _motion(path: Path, moments: list[Moment], ctx, log, span: Span, cancel, tl:
             continue
         start, end = max(pieces, key=lambda p: p[1] - p[0])
         try:
-            motion_raw = motion.window(path, start, end, float(mcfg["fps"]), aspect, cancel)
+            motion_raw = motion.window(path, start, end, float(mcfg["fps"]), aspect, cancel, cache=ctx.cache)
             measured = motion_raw.summary()
         except video_io.Cancelled:
             raise
@@ -368,7 +375,7 @@ def _screen(path: Path, duration: float, cache: Path, cfg: dict, words, busy: np
     """OCR where it pays: seconds with speech (subtitles) and around the action (police notifications).
 
     Real time throughout: `busy` and `skip` (menu seconds, never read) are per second of the recording."""
-    ocfg = ocr.settings(cfg.get("ocr", {}), game.id if game else None)
+    ocfg = ocr.settings(cfg.get("ocr", {}))
     if not ocfg.get("enabled", False):
         return None
     try:
@@ -402,19 +409,39 @@ def _text_curve(events: list[dict], n: int, kinds: tuple[str, ...]) -> np.ndarra
     return curve
 
 
-def _chase_start(start: float, end: float, peak: int, wanted: list[float], clip: dict) -> float:
-    """GTA 6 says when the police start looking for you: open a chase there, if it still fits."""
-    earlier = [t for t in wanted if peak - clip["max"] + clip["tail"] <= t <= peak]
+def _start_on(start: float, end: float, peak: int, times: list[float], clip: dict) -> float:
+    """A game pack's `start_on` rule: the game says when something begins (GTA 6: the police start looking
+    for you) -- open the clip at the first time it appears before the peak, if it still fits."""
+    earlier = [t for t in times if peak - clip["max"] + clip["tail"] <= t <= peak]
     if not earlier:
         return start
     begin = max(0.0, min(earlier) - clip["onset"]["pre_roll_s"])
     return min(start, begin) if end - begin <= clip["max"] else start
 
 
-def _marked(mark: dict, curve, activity, menu_runs, words, cfg: dict, vis, tl: Timeline | None = None) -> Moment | None:
+_chase_start = _start_on   # its old name
+
+
+def _relabel(moment: Moment, events: list[dict], rules: list[dict]) -> None:
+    """A game pack's `relabel_on` rules: a moment with one of the rule's `from` labels whose span (plus
+    `within_s` after it) holds the rule's text event gets the rule's label (GTA 6: a chase the police lost
+    -> vehicle / escape)."""
+    for rule in rules:
+        if moment.label not in rule.get("from", ["vehicle", UNLABELLED]):
+            continue
+        after = float(rule.get("within_s", 20))
+        if any(e["kind"] == rule["text"] and moment.start <= e["t"] <= moment.end + after for e in events):
+            moment.label, moment.label2 = rule.get("label", moment.label), rule.get("label2", "")
+            moment.explanation = labels.explain(moment.label, moment.label2, moment.evidence)
+            return
+
+
+def _marked(mark: dict, curve, activity, menu_runs, cfg: dict, vis, tl: Timeline | None = None,
+            scorer=None) -> Moment | None:
     """The clip before a "clipar agora": it ends just before the phrase, and starts where the action does.
 
-    Everything here is on the gameplay timeline, `mark["t"]` included."""
+    Everything here is on the gameplay timeline, `mark["t"]` included. `scorer` turns a curve value into a
+    score (_scorer); without one, the value against the curve's own maximum."""
     clip, mcfg = cfg["clip"], cfg["markers"]
     end = max(0.0, mark["t"] - 0.3)
     peak = max(0, min(len(curve) - 1, int(end) - 1))
@@ -424,12 +451,12 @@ def _marked(mark: dict, curve, activity, menu_runs, words, cfg: dict, vis, tl: T
         start, end = _avoid_menus(start, end, peak, menu_runs, clip)
     if tl is not None:
         start, end = tl.clamp(start, end, peak)
-    start, end = _snap(start, end, words)
     end = min(end, mark["t"] - 0.3)
     if end - start < 3:
         return None
     window = curve[int(start):max(int(start) + 1, int(end))]
-    score = max(mcfg["min_score"], round(100 * min(1.0, float(window.max()) / cfg["peaks"]["full_score"])))
+    scorer = scorer or _scorer([float(curve.max())], cfg["peaks"])
+    score = max(mcfg["min_score"], scorer(float(window.max())))
     moment = Moment(round(start, 2), round(end, 2), float(peak), int(score), [])
     moment.marked = mark["t"]
     return moment
@@ -498,13 +525,103 @@ def _window(curve: np.ndarray, peak: int, cfg: dict) -> tuple[float, float]:
     return start, end
 
 
-def _snap(start: float, end: float, words: list[Word]) -> tuple[float, float]:
-    for word in words:
-        if word.start < start < word.end:
-            start = word.start
-        if word.start < end < word.end:
-            end = word.end
-    return round(start, 2), round(end, 2)
+def _scorer(peak_values: list[float], cfg: dict):
+    """Scores against this recording's own best: its strongest peak is 100 and the others spread below it,
+    part by how close they come to it and part (`rank_share`) by their rank among the peaks. A quiet
+    recording's best moment is not a 40 because a louder recording would have beaten it."""
+    ordered = np.sort(np.asarray(peak_values, dtype=float))
+    best = float(ordered[-1]) if len(ordered) else 0.0
+    share = float(cfg.get("rank_share", 0.5))
+
+    def score(value: float) -> int:
+        if best <= 0:
+            return 0
+        rank = np.searchsorted(ordered, value, side="right") / len(ordered)
+        return int(round(100 * ((1 - share) * min(1.0, value / best) + share * rank)))
+
+    return score
+
+
+def _utterances(words: list[Word], pause: float) -> list[list[float]]:
+    """Speech as [start, end] runs of words with no pause of `pause` seconds or more inside them."""
+    spans: list[list[float]] = []
+    for word in sorted(words, key=lambda w: w.start):
+        if spans and word.start - spans[-1][1] < pause:
+            spans[-1][1] = max(spans[-1][1], word.end)
+        else:
+            spans.append([word.start, word.end])
+    return spans
+
+
+def _clear(a: float, b: float, menus) -> bool:
+    """No menu second in [a, b)."""
+    return all(mb <= a or ma >= b for ma, mb in menus)
+
+
+def _tail(moment: Moment, activity: np.ndarray, spans, clip: dict, menus, latest: float) -> float:
+    """The end, carried on past the peak while the action stays up, up to `tail_max` seconds after the
+    peak, then to the end of the sentence still being said (at most `finish_s` more): a short should not
+    stop mid-fight or mid-sentence. Talk alone does not carry it further -- with a chatty microphone that
+    would run every clip to its longest."""
+    ecfg = clip["edges"]
+    end = moment.end
+    limit = min(moment.peak + ecfg["tail_max"], moment.start + clip["max"], latest, float(len(activity)))
+    while end < limit:
+        t = int(end)
+        if inside(t, menus) or activity[t] < ecfg["level"]:
+            break
+        end = min(limit, t + 1.0)
+    for a, b in spans:
+        if a < end < b and b - end <= ecfg.get("finish_s", 4.0) and b <= limit and _clear(end, b, menus):
+            end = b
+            break
+    return end
+
+
+def _snap_pauses(start: float, end: float, spans, clip: dict, menus, latest: float,
+                 peak: float | None = None) -> tuple[float, float]:
+    """Open and close in a pause in the speech (the player's or the game's), never mid-sentence.
+
+    A bound inside a run of speech moves to its nearer side that is within `reach_s`, keeps the clip
+    between min and max and does not reach a menu -- and the start stays at least 1 s before the `peak`;
+    otherwise it stays where it is."""
+    ecfg = clip["edges"]
+    reach, pad = ecfg["reach_s"], ecfg["pad_s"]
+    for a, b in spans:
+        if a < start < b:
+            options = [(start - a, max(0.0, a - pad)), (b - start, b + pad)]
+            for distance, at in sorted(options):
+                if (distance <= reach and clip["min"] <= end - at <= clip["max"]
+                        and (peak is None or at <= peak - 1) and _clear(min(at, start), max(at, start), menus)):
+                    start = at
+                    break
+        if a < end < b:
+            options = [(b - end, b + pad), (end - a, a - pad)]
+            for distance, at in sorted(options):
+                if (distance <= reach and at <= latest and clip["min"] <= at - start <= clip["max"]
+                        and _clear(min(at, end), max(at, end), menus)):
+                    end = at
+                    break
+    return start, end
+
+
+def _walls(tl: Timeline, menu_runs: np.ndarray) -> list[tuple[float, float]]:
+    """Every menu on the recording an edge may not reach: the detector's (tl.menus) and, for a game without
+    one, the runs the zero-shot menu score found (menu_runs, gameplay timeline)."""
+    flags = np.r_[0, (tl.expand(menu_runs) >= 0.5).astype(int), 0]
+    edges = np.flatnonzero(np.diff(flags))
+    return list(tl.menus) + [(float(a), float(b)) for a, b in zip(edges[::2], edges[1::2])]
+
+
+def _edges(moment: Moment, words: list[Word], activity: np.ndarray, clip: dict, menus, latest: float) -> None:
+    """The last edit of a moment's bounds, on the recording, after everything else has moved them: carry
+    the end on while the action lasts, then open and close in a pause in the speech. `latest` is the
+    latest end allowed (the recording's end, or just before a "clipar agora")."""
+    spans = _utterances(words, clip["edges"]["pause_s"])
+    if moment.marked is None:
+        moment.end = _tail(moment, activity, spans, clip, menus, latest)
+    start, end = _snap_pauses(moment.start, moment.end, spans, clip, menus, latest, moment.peak)
+    moment.start, moment.end = round(start, 2), round(end, 2)
 
 
 def _reasons(curves: dict, shares: dict, peak: int, sound_labels: dict, hits: list) -> list[str]:
@@ -549,6 +666,65 @@ def _judge_signals(sounds: dict, vis, tl: Timeline, cfg: dict, loudness_db=None)
                            hidden=hidden_phrases)
 
 
+def _listen(samples, voice_samples, mic: bool, cache: Path, log, span: Span, cancel, whisper=None):
+    """(sound tags, the reaction's sound tags, (language, words, markers)): the sound tagger (CPU) runs on a
+    thread while Whisper transcribes, so neither waits for the other. Each fills half of `span`."""
+    done = [0.0, 0.0]
+
+    def half(i: int) -> Span:
+        def report(step: int, steps: int) -> None:
+            done[i] = step / steps
+            span.at(sum(done) / 2)
+        return Span(report)
+
+    tags_span, words_span = half(0), half(1)
+    stopped = threading.Event()
+
+    def check() -> None:   # the tagger's stop button: the run's, or Whisper failing
+        if stopped.is_set():
+            raise video_io.Cancelled("Stopped: the transcription failed.")
+        if cancel is not None:
+            cancel.check()
+
+    tag_cancel = SimpleNamespace(check=check)
+
+    def tag():
+        tagged = _sounds(samples, cache, log, tags_span.slice(0, 0.8 if mic else 1), tag_cancel)
+        reaction_tags = tagged
+        if mic:   # the shouts and laughs that count are the player's
+            (cache / "voice").mkdir(exist_ok=True)
+            reaction_tags = _sounds(voice_samples, cache / "voice", log, tags_span.slice(0.8, 1), tag_cancel)
+        tags_span.done()
+        return tagged, reaction_tags
+
+    pool = ThreadPoolExecutor(1)
+    tagging = pool.submit(tag)
+    try:
+        heard = _speech(voice_samples, cache, log, words_span, cancel, whisper)
+        words_span.done()
+        return (*tagging.result(), heard)
+    except BaseException:
+        stopped.set()   # Whisper failed (or the run was cancelled): the tagger stops at its next second
+        raise
+    finally:
+        pool.shutdown(wait=True)
+
+
+def _weights(cfg: dict, voice_mode: str, learned: dict[str, float]) -> dict[str, float]:
+    """The fusion weights for this recording: the shout/laugh detector counts for less when no player voice
+    was heard (it is then the game's -- `voice.no_voice_reaction`), and what the channel learned
+    (learning.weights, 1.0 for anything it has not) multiplies each one."""
+    weights = dict(cfg["weights"])
+    if voice_mode == "none":
+        weights["reaction"] = weights.get("reaction", 0.0) * cfg["voice"]["no_voice_reaction"]
+    return {k: w * float(learned.get(k, 1.0)) for k, w in weights.items()}
+
+
+def _event(moment: Moment) -> str:
+    """What kind of moment it is, for learning.bonus: the AI review's event, else the label."""
+    return str((moment.ai or {}).get("event") or moment.label).strip().lower()
+
+
 def fuse(curves: dict[str, np.ndarray], cfg: dict,
          suppress: np.ndarray | None = None) -> tuple[np.ndarray, dict[str, float]]:
     """The hype curve: weighted curves, a bonus where several agree, smoothed.
@@ -585,6 +761,34 @@ def _menus(seen, n: int, game: games.Game, cfg: dict, log) -> tuple[np.ndarray |
         log(f"   ⚠️  Menus not removed: no menu detector for {game.name} in this build")
         return None, None
     return menus.detect(seen, n, detector, mcfg)
+
+
+def _trust_menus(menu_mask: np.ndarray | None, cfg: dict, log) -> bool:
+    """False when the menu detector calls more than `menus.max_share` of the recording a menu: it has
+    not seen this view (a strategy or commander view, a top-down mode), and taking it all out would leave
+    nothing. Then menus are only scored down, as for a game without a detector."""
+    if menu_mask is None or len(menu_mask) == 0:
+        return True
+    share = float(np.mean(menu_mask))
+    if share <= float(cfg.get("menus", {}).get("max_share", 0.6)):
+        return True
+    log(f"   🗺️  The menu detector sees menus in {share:.0%} of this recording — it doesn't know this view, "
+        "so menus are only scored down")
+    return False
+
+
+def _trust_zero_shot(menu: np.ndarray, cfg: dict, log) -> bool:
+    """False when the zero-shot menu score calls more than `menus.max_share` of the recording a menu
+    (seconds at or above visual.menu_run.level): the same unknown view as in _trust_menus, and scoring it
+    all down would leave no moments. Then nothing counts as a menu for this recording."""
+    if len(menu) == 0:
+        return True
+    share = float(np.mean(menu >= float(cfg["visual"]["menu_run"]["level"])))
+    if share <= float(cfg.get("menus", {}).get("max_share", 0.6)):
+        return True
+    log(f"   🗺️  The picture looks like a menu in {share:.0%} of this recording — this view is the game itself, "
+        "so nothing is treated as a menu")
+    return False
 
 
 def _bridge_joins(curves: dict[str, np.ndarray], joins: list[int]) -> None:
@@ -636,20 +840,7 @@ def _settle(moment: Moment, tl: Timeline) -> None:
             moment.end = float(a)
 
 
-def find_moments(
-    path: Path,
-    *,
-    track: int = 0,
-    voice_track: int | None = None,
-    game: str | None = None,
-    language: str = "auto",
-    min_ai: float | None = None,
-    log=_ignore,
-    progress=_ignore,
-    cancel: video_io.Canceller | None = None,
-    fresh: bool = False,
-    review_skip=None,
-) -> Analysis:
+def find_moments(path: Path, **options) -> Analysis:
     """Find the best moments of a recording.
 
     Order: sound -> speech -> picture -> menus -> text on screen (only where
@@ -665,9 +856,35 @@ def find_moments(
     with a menu detector, the menu seconds are taken out first and the moments
     are found on the gameplay timeline (timeline.py), then moved back onto the
     recording: a quick map check no longer splits the action around it.
+
+    Options, by keyword (see _find_moments): track, voice_track, game, language, min_ai, log, progress,
+    cancel, fresh, review_skip.
     """
-    cfg = config.load("moments")
+    whisper = speech.Whisper(log=options.get("log", _ignore))   # loaded once (on first use) for every transcript
+    try:
+        return _find_moments(path, whisper, **options)
+    finally:
+        whisper.close()   # a failed analysis frees the GPU too
+
+
+def _find_moments(
+    path: Path,
+    whisper: speech.Whisper,
+    *,
+    track: int = 0,
+    voice_track: int | None = None,
+    game: str | None = None,
+    language: str = "auto",
+    min_ai: float | None = None,
+    log=_ignore,
+    progress=_ignore,
+    cancel: video_io.Canceller | None = None,
+    fresh: bool = False,
+    review_skip=None,
+) -> Analysis:
+    """The body of find_moments; `whisper` is closed by it."""
     profile = games.get(game)
+    cfg = games.moments_config(profile.id)   # config/moments.json with the game pack's overrides
     cancel = cancel or video_io.Canceller()
     whole = Span(progress)
 
@@ -681,6 +898,7 @@ def find_moments(
         if tracks > 1:
             voice_track = voice.pick_track(path, tracks, duration, cfg["voice"], log, cancel)
     voice_index = track if voice_track is None else voice_track
+    mic = voice_index != track          # the player's microphone has its own track
     cache = _cache_dir(path, track, voice_index)
     if fresh and cache.is_dir():
         for file in cache.iterdir():
@@ -688,22 +906,20 @@ def find_moments(
                 file.unlink()
     library.remember(path, profile.id)
     cache.mkdir(parents=True, exist_ok=True)
-    voice_samples = samples if voice_index == track else audio.load(path, voice_index, cancel)
+    voice_samples = audio.load(path, voice_index, cancel) if mic else samples
     waveform = {"rate": 20, "game": signals.envelope(samples, 20),
-                "voice": signals.envelope(voice_samples, 20) if voice_index != track else None}
+                "voice": signals.envelope(voice_samples, 20) if mic else None}
     whole.at(0.05)
 
-    tagged = _sounds(samples, cache, log, whole.slice(0.05, 0.22), cancel)
-    reaction_tags = tagged
-    if voice_index != track:
-        (cache / "voice").mkdir(exist_ok=True)
-        reaction_tags = _sounds(voice_samples, cache / "voice", log, whole.slice(0.22, 0.27), cancel)
-    split = 0.45 if voice_index != track else 0.55     # a separate microphone: the game track is transcribed too
-    language_code, words, marks = _speech(voice_samples, cache, log, whole.slice(0.27, split), cancel)
+    split = 0.45 if mic else 0.55     # a separate microphone: the game track is transcribed too
+    tagged, reaction_tags, (language_code, words, marks) = _listen(samples, voice_samples, mic, cache, log,
+                                                                   whole.slice(0.05, split), cancel, whisper)
     seen = _vision(path, duration, cache, cfg.get("vision", {}), log, whole.slice(0.55, 0.72), cancel)
 
     # -- the gameplay timeline: everything below works on it until the moments are moved back -----------
     menu_prob, menu_mask = _menus(seen, n, profile, cfg, log)
+    if not _trust_menus(menu_mask, cfg, log):   # a view the detector never saw: fall back to the zero-shot score
+        menu_prob = menu_mask = None
     tl = Timeline.build(n, menu_mask, float(cfg.get("menus", {}).get("join_max_s", 60)))
     m = tl.m
     if m == 0:   # nothing but menus: nothing to clip
@@ -717,29 +933,34 @@ def find_moments(
             + (f", {len(tl.long_menus)} longer than {cfg['menus']['join_max_s']:g} s" if tl.long_menus else "")
             + ")")
     g_seen = tl.embeddings(seen)
-    vis = _visual(g_seen, m, cfg, log, zero_shot_menus=menu_mask is None) if m else None
+    vis = _visual(g_seen, m, cfg, log, zero_shot_menus=menu_mask is None, game=profile.id) if m else None
+    if vis is not None and menu_mask is None and not _trust_zero_shot(vis.menu, cfg, log):
+        vis.menu = np.zeros_like(vis.menu)   # a view it never saw: no menus at all, rather than no moments
     if vis is not None:
         for join in tl.joins:   # the picture jumps where a menu was taken out: that is not news
             vis.novelty[join:join + 3] = 0.0
 
     groups = {name: sounds.group(reaction_tags if name == "reaction" else tagged, names)
-              for name, names in sounds.groups_for(cfg, profile.id).items()}
+              for name, names in sounds.groups_for(cfg).items()}
     groups = {name: _fit(probs, names, n) for name, (probs, names) in groups.items()}
     heard_by_second = dict(groups)   # on the real timeline, for the AI review's timeline
     groups = {name: (tl.condense(probs), tl.condense(names)) for name, (probs, names) in groups.items()}
     action = np.maximum(groups["gunfire"][0], groups["explosion"][0])
-    dens = sounds.density_settings(cfg, profile.id)
+    dens = sounds.density_settings(cfg)
     if dens["weight"] > 0:   # sustained fire counts for more than one loud bang
         action = (1 - dens["weight"]) * action + dens["weight"] * sounds.density(
             groups["gunfire"][0], dens["window_s"], dens["threshold"])
     action_labels = [g if a >= e else x for a, e, g, x in
                      zip(groups["gunfire"][0], groups["explosion"][0], groups["gunfire"][1], groups["explosion"][1])]
-    loudness_db = signals.loudness_db(voice_samples, n)   # real timeline, dB: the AI review's "loud +N dB"
+    game_db = signals.loudness_db(samples, n)                            # real timeline, dB
+    loudness_db = signals.loudness_db(voice_samples, n) if mic else game_db   # the AI review's "loud +N dB"
     curves = {
-        "loudness": signals.loudness(tl.condense(loudness_db), cfg["loudness"]),
+        "loudness": signals.loudness(tl.condense(game_db), cfg["loudness"]),
         "reaction": signals.reaction(groups["reaction"][0], cfg["reaction"]),
         "action": signals.action(action, cfg["action"]),
     }
+    if mic:   # the player getting loud, against the microphone's own usual level
+        curves["voice"] = signals.loudness(tl.condense(loudness_db), cfg["loudness"])
     for name in RELATIVE_GROUPS:
         curves[name] = signals.action(groups[name][0], cfg["action"])
     menu_runs = np.zeros(m)
@@ -751,15 +972,16 @@ def find_moments(
                      whole.slice(0.72, 0.8), cancel, profile)
     if voice_track is not None:
         heard = voice.Voice("track", voice_track, player_words=list(words),
-                            game_words=_game_speech(samples, cache, log, whole.slice(split, 0.55), cancel),
+                            game_words=_game_speech(samples, cache, log, whole.slice(split, 0.55), cancel, whisper),
                             detail=f"your microphone, on track {voice_track + 1}")
     else:
         subtitles = screen.subtitle_seconds(n) if screen is not None else np.zeros(n)
         heard = voice.attribute(words, subtitles, cfg["voice"])
+    whisper.close()   # the transcripts are done: the AI review needs the GPU memory
     log(f"   🎙️  Voice: {heard.detail}")
 
-    g_words = tl.words(words)
     g_player = tl.words(heard.player_words)
+    g_game = tl.words(heard.game_words)
     title_language = _title_language(language, heard.player_words, language_detected=language_code)
     hits: list = []
     # Reaction words of the chosen language only ("caraca" means nothing in an English stream).
@@ -768,11 +990,12 @@ def find_moments(
     if g_player:
         curves["speech"] = signals.speech(g_player, m, cfg["speech"])
         curves["keywords"], hits = signals.keywords(g_player, m, phrases)
-    if heard.mode == "none":
-        curves["reaction"] = curves["reaction"] * cfg["voice"]["no_voice_reaction"]
+    if g_game:
+        curves["dialogue"] = signals.dialogue(g_game, m, tl.condense(game_db), cfg["dialogue"])
+    relabel_rules = games.rules(profile.id, "relabel_on")
     text_events = tl.events(screen.events) if screen is not None else []
     if text_events:
-        curves["text"] = _text_curve(text_events, m, ("achievement", "failure", "escaped"))
+        curves["text"] = _text_curve(text_events, m, ("achievement", "failure", *(r["text"] for r in relabel_rules)))
 
     suppress = None
     if vis is not None:
@@ -781,7 +1004,11 @@ def find_moments(
         if menu_mask is None:
             suppress = cfg["visual"]["suppress"] * vis.menu
     _bridge_joins(curves, tl.joins)
-    curve, shares = fuse(curves, cfg, suppress) if m else (np.zeros(0), {})
+    onset_names = [k for k in cfg["clip"]["onset"]["signals"] if k in curves]
+    activity = np.max([curves[k] for k in onset_names], axis=0) if onset_names and m else np.zeros(m)
+    curves["contrast"] = signals.contrast(activity, cfg["contrast"]["window_s"], cfg["contrast"]["span"])
+    weights = _weights(cfg, heard.mode, learning.weights(profile.id))
+    curve, shares = fuse(curves, dict(cfg, weights=weights), suppress) if m else (np.zeros(0), {})
     sound_labels = {"reaction": groups["reaction"][1], "action": action_labels,
                     **{name: groups[name][1] for name in RELATIVE_GROUPS}}
     if vis is not None:
@@ -789,34 +1016,33 @@ def find_moments(
         strongest = np.argmax(np.stack([vis.relative[k] for k in names]), axis=0)
         sound_labels["vision"] = [vis.describe.get(names[i], names[i]) for i in strongest]
     ctx = SimpleNamespace(groups=groups, curves=curves, hits=hits, phrases=phrases, cfg=cfg, vis=vis,
-                          text_events=text_events)
+                          text_events=text_events, cache=cache)
 
-    onset_names = [k for k in cfg["clip"]["onset"]["signals"] if k in curves]
-    activity = np.max([curves[k] for k in onset_names], axis=0) if onset_names and m else np.zeros(m)
-    wanted = [e["t"] for e in text_events if e["kind"] == "wanted"]
+    start_texts = {r["text"] for r in games.rules(profile.id, "start_on")}
+    start_times = [e["t"] for e in text_events if e["kind"] in start_texts]
+    peaks = _peaks(curve, cfg["peaks"]["min_gap"], cfg["peaks"]["floor"]) if m else []
+    on_menu = [p for p in peaks if vis is not None and vis.menu[p] >= cfg["visual"]["skip_menu_peaks"]]
+    peaks = [p for p in peaks if p not in set(on_menu)]   # a menu, map or pause screen, however loud
+    skipped = len(on_menu)
+    scorer = _scorer([float(curve[p]) for p in peaks] or [float(curve.max()) if m else 0.0], cfg["peaks"])
     candidates = []
-    skipped = 0
-    for peak in _peaks(curve, cfg["peaks"]["min_gap"], cfg["peaks"]["floor"]) if m else []:
-        if vis is not None and vis.menu[peak] >= cfg["visual"]["skip_menu_peaks"]:
-            skipped += 1
-            continue  # a menu, map or pause screen, however loud (games without a menu detector)
+    for peak in peaks:
         start, end = _onset(*_window(curve, peak, cfg["clip"]), peak, activity, cfg["clip"])
-        start = _chase_start(start, end, peak, wanted, cfg["clip"])
+        start = _start_on(start, end, peak, start_times, cfg["clip"])
         if vis is not None:
             start, end = _avoid_menus(start, end, peak, menu_runs, cfg["clip"])
         start, end = tl.clamp(start, end, peak)
         if vis is not None and end - start < cfg["clip"]["min"] * 0.8:
             skipped += 1
             continue  # squeezed between menus: too short to be worth a short
-        start, end = _snap(start, end, g_words)
-        score = round(100 * min(1.0, curve[peak] / cfg["peaks"]["full_score"]))
-        moment = Moment(start, end, float(peak), score, _reasons(curves, shares, peak, sound_labels, hits))
+        moment = Moment(round(start, 2), round(end, 2), float(peak), scorer(float(curve[peak])),
+                        _reasons(curves, shares, peak, sound_labels, hits))
         _label(moment, ctx)
         candidates.append(moment)
 
     said: dict[int, float] = {}   # id(moment) -> the real second "clipar agora" was said
     for mark in marks:
-        moment = (_marked(dict(mark, t=tl.to_gameplay(mark["t"])), curve, activity, menu_runs, g_words, cfg, vis, tl)
+        moment = (_marked(dict(mark, t=tl.to_gameplay(mark["t"])), curve, activity, menu_runs, cfg, vis, tl, scorer)
                   if m else None)
         if moment is not None:
             said[id(moment)] = mark["t"]
@@ -837,12 +1063,9 @@ def find_moments(
                 moment.start, moment.end = tl.clamp(moment.start, moment.end, moment.peak)
                 _label(moment, ctx)
         _motion(path, moments, ctx, log, whole.slice(0.8, 0.84), cancel, tl)
-    escaped = [e["t"] for e in text_events if e["kind"] == "escaped"]
     for moment in moments:
         moment.detector_score = moment.score
-        if moment.label in ("vehicle", UNLABELLED) and any(moment.start <= t <= moment.end + 20 for t in escaped):
-            moment.label, moment.label2 = "vehicle", "escape"
-            moment.explanation = labels.explain(moment.label, moment.label2, moment.evidence)
+        _relabel(moment, text_events, relabel_rules)
 
     # -- back on the recording ------------------------------------------------------------------------
     for moment in moments:
@@ -857,21 +1080,29 @@ def find_moments(
                     + ("" if title_language == "pt" else f"-{title_language}"))
         review = judge.review(path, duration, moments, heard, screen, jcfg, cache, menus=tl.menus, log=log,
                               progress=whole.slice(0.84, 0.995).counting(), cancel=cancel, skip=review_skip,
-                              signals=_judge_signals(heard_by_second, vis, tl, cfg, loudness_db))
+                              signals=_judge_signals(heard_by_second, vis, tl, cfg, loudness_db),
+                              note=learning.note(profile.id))
     if min_ai is not None and review is not None:
         reviewed = sum(1 for k in moments if k.ai and k.ai.get("score") is not None)
         moments = [k for k in moments if k.marked is not None
                    or (k.ai and k.ai.get("score") is not None and float(k.ai["score"]) >= min_ai)]
         review.update(min_ai=min_ai, kept=len(moments), candidates=reviewed)
         log(f"   🎯 {len(moments)} moments with AI score ≥ {min_ai:g}")
+    for moment in moments:   # what worked on this channel before (learning.py): 0 until there is data
+        moment.score = int(max(0, min(100, round(moment.score + learning.bonus(profile.id, _event(moment))))))
     if seen is not None:
         cuts = visual.scene_cuts(seen, cfg["clip"]["scene_cut"]["threshold"])
         for moment in moments:
             moment.start, moment.end = _snap_cuts(moment.start, moment.end, cuts, cfg["clip"])
+    spoken = list(words) + (list(heard.game_words) if heard.mode == "track" else [])
+    real_activity = tl.expand(activity)
+    walls = _walls(tl, menu_runs)
     for moment in moments:
         if moment.marked is not None:
             moment.end = min(moment.end, moment.marked - 0.3)
         _settle(moment, tl)
+        latest = duration if moment.marked is None else moment.marked - 0.3
+        _edges(moment, spoken, real_activity, cfg["clip"], walls, latest)   # last: nothing moves them after
     moments.sort(key=lambda k: -k.score)   # marked moments are always kept, ranked like the rest
     whole.done()
     log(f"   ✨ {len(moments)} moments")

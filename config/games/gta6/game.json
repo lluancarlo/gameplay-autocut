@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "_note": "Game pack: GTA 6. Settings only; a pack holds just what it changes (see config/games.json). menus.npz beside this file is the menu detector (tools/menu_detector.py). GTA 6 speaks English (with pt-BR subtitles), so Portuguese speech is the player's.",
+  "name": "GTA 6",
+  "judge_name": "GTA 6",
+  "game_language": "en",
+  "webcam": null,
+  "moments": {
+    "ocr": {
+      "lexicon": {
+        "wanted": ["a policia esta procurando voce", "policia esta procurando voce", "wanted"],
+        "escaped": ["fugiram", "despistou a policia", "voce despistou", "perdemos ele", "lost them"],
+        "achievement": ["missao concluida", "missao cumprida", "mission passed", "mission complete", "voce venceu",
+                        "venceu a corrida", "primeiro lugar", "vitoria"],
+        "failure": ["wasted", "busted", "missao fracassada", "missao falhou", "mission failed", "voce morreu",
+                    "voce foi preso"]
+      }
+    }
+  },
+  "_moments_note": "Overrides of config/moments.json. 'wanted' marks where a police chase starts, 'escaped' where the police lose you (pt-BR and English).",
+  "rules": [
+    {"type": "start_on", "text": "wanted"},
+    {"type": "relabel_on", "text": "escaped", "from": ["vehicle", "unlabelled"], "label": "vehicle", "label2": "escape", "within_s": 20}
+  ],
+  "_rules_note": "start_on: a clip that contains this text event opens at the text's first appearance (if it still fits in clip.max). relabel_on: a clip with one of the `from` labels whose span (plus within_s after its end) holds this text event gets `label` / `label2`."
+}

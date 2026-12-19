@@ -4,7 +4,9 @@ One frame every `1 / fps` seconds (0.5 fps by default: every 2 s), resized to
 a fixed 960x540 -- a fixed size keeps DirectML from recompiling per frame (51 ms
 a frame measured, against 75-150 ms for variable crops). Only the seconds asked
 for are read (where someone speaks, and around the action): reading all of a
-2-hour recording took 6 minutes. Menu runs are never read.
+2-hour recording took 6 minutes. Menu runs are never read, and only the stretches
+holding wanted samples are decoded (ffmpeg seeks to each one), with the very
+frames a decode of the whole file would give.
 
 What comes out:
   events     text matched against the lexicon (GTA 6, Portuguese and English):
@@ -31,6 +33,7 @@ import numpy as np
 from .. import video_io
 
 W, H = 960, 540
+JOIN_S = 12.0   # wanted samples this close are decoded in one go: each seek costs up to a keyframe of decoding
 
 
 @dataclass
@@ -86,10 +89,10 @@ def match_events(lines: list[dict], lexicon: dict[str, list[str]]) -> list[dict]
     return found
 
 
-def settings(cfg: dict, game: str | None) -> dict:
-    """The OCR settings for one game: `cfg["games"][game]` overrides the defaults (the lexicon is replaced whole)."""
-    over = (cfg.get("games") or {}).get(game or "", {})
-    return {**{k: v for k, v in cfg.items() if k != "games"}, **over}
+def settings(cfg: dict, game: str | None = None) -> dict:
+    """The OCR settings: a copy of `cfg` (the "ocr" of games.moments_config, which already holds the game
+    pack's own lexicon). `game` is unused."""
+    return dict(cfg)
 
 
 def mask_rect(image: np.ndarray, rect) -> np.ndarray:
@@ -109,22 +112,63 @@ def engine(gpu: bool = True):
     return RapidOCR(params=params)
 
 
-def _read(path: Path, fps: float, cancel: video_io.Canceller, out: queue.Queue) -> None:
-    args = [video_io.ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(path),
-            "-map", "0:v:0", "-vf", f"fps={fps:g},scale={W}:{H}:flags=bilinear", "-f", "rawvideo",
-            "-pix_fmt", "bgr24", "-"]
+def needed(duration: float, fps: float, skip: np.ndarray, want: np.ndarray | None) -> list[int]:
+    """The samples that get read, by number (sample k is at k / fps s): wanted and not in a menu."""
+    count = int(np.ceil(duration * fps))
+    out = []
+    for k in range(count):
+        second = int(k / fps)
+        if 0 <= second < len(skip) and skip[second]:
+            continue
+        if want is not None and not (0 <= second < len(want) and want[second]):
+            continue
+        out.append(k)
+    return out
+
+
+def runs(samples: list[int], fps: float, join_s: float = JOIN_S) -> list[tuple[int, int]]:
+    """Samples grouped into (first, count) stretches to decode, joining those less than `join_s` apart."""
+    out: list[list[int]] = []
+    for k in samples:
+        if out and (k - (out[-1][0] + out[-1][1] - 1)) / fps <= join_s:
+            out[-1][1] = k - out[-1][0] + 1
+        else:
+            out.append([k, 1])
+    return [(a, n) for a, n in out]
+
+
+def _args(path: Path, fps: float, first: int = 0, count: int | None = None) -> list[str]:
+    """ffmpeg for samples first..first+count-1 (all of them without `count`).
+
+    The fps filter takes, for sample k, the last frame before (k + 0.5) / fps. Starting a stretch on a sample
+    (first / fps) keeps the filter's grid where it is on the whole file, so the same frames come out."""
+    head = [video_io.ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error"]
+    if count is not None:
+        head += ["-ss", f"{first / fps:.6f}", "-t", f"{count / fps:.6f}"]
+    tail = ["-frames:v", str(count)] if count is not None else []
+    return head + ["-i", str(path), "-map", "0:v:0", "-vf", f"fps={fps:g},scale={W}:{H}:flags=bilinear",
+                   *tail, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+
+
+def _read(path: Path, fps: float, cancel: video_io.Canceller, out: queue.Queue,
+          stretches: list[tuple[int, int]] | None = None) -> None:
+    """Frames as (seconds, image) into `out`, then None (or the error). `stretches`: only those (first, count)
+    samples; None reads the whole file."""
     try:
-        process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                   creationflags=video_io._NO_WINDOW)
-        with cancel.track(process):
-            index = 0
-            while True:
-                chunk = process.stdout.read(W * H * 3)
-                if len(chunk) < W * H * 3:
-                    break
-                out.put((index / fps, np.frombuffer(chunk, dtype=np.uint8).reshape(H, W, 3)))
-                index += 1
-            process.wait()
+        for first, count in stretches if stretches is not None else [(0, None)]:
+            process = subprocess.Popen(_args(path, fps, first, count), stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, creationflags=video_io._NO_WINDOW)
+            with cancel.track(process):
+                index = first
+                while count is None or index < first + count:
+                    chunk = process.stdout.read(W * H * 3)
+                    if len(chunk) < W * H * 3:
+                        break
+                    out.put((index / fps, np.frombuffer(chunk, dtype=np.uint8).reshape(H, W, 3)))
+                    index += 1
+                process.stdout.close()
+                process.wait()
+            cancel.check()
         out.put(None)
     except BaseException as error:  # noqa: BLE001 -- re-raised by the consumer
         out.put(error)
@@ -136,11 +180,12 @@ def scan(path: Path, duration: float, cfg: dict, skip: np.ndarray, want: np.ndar
 
     fps = float(cfg["fps"])
     reader = engine(gpu_available())
-    expected = max(1, int(duration * fps))
+    stretches = None if want is None else runs(needed(duration, fps, skip, want), fps)
+    expected = max(1, int(duration * fps) if stretches is None else sum(n for _a, n in stretches))
     share = 1.0 if want is None else float(np.mean(want))
     log(f"   🔤 Reading text on screen ({share:.0%} of the recording, 1 frame every {1 / fps:g}s)…")
     frames: queue.Queue = queue.Queue(maxsize=16)
-    threading.Thread(target=_read, args=(path, fps, cancel, frames), daemon=True).start()
+    threading.Thread(target=_read, args=(path, fps, cancel, frames, stretches), daemon=True).start()
     result = ScreenText(fps)
     done = 0
     while True:

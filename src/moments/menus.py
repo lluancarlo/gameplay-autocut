@@ -16,8 +16,8 @@ so it costs nothing at analysis time.
                         a run are filled; each run grows by `pad_s` both sides
                         to cover the fade in and out
 
-The detector file (config/menus/<game>.npz) is built by
-tools/menu_detector.py from labelled recordings. It records which image encoder
+The detector file (menus.npz in the game's pack, config/games/<game>/) is built
+by tools/menu_detector.py from labelled recordings. It records which image encoder
 it was trained on; a detector for another encoder is refused rather than used.
 """
 
@@ -28,10 +28,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import config
+from .. import games
 from . import vision
 
-FOLDER = config.CONFIG_DIR / "menus"
+FILE = "menus.npz"
 
 
 class DetectorMismatch(RuntimeError):
@@ -52,11 +52,17 @@ class Detector:
 
 
 def path_for(game: str, folder: Path | None = None) -> Path:
-    return (folder or FOLDER) / f"{game}.npz"
+    """menus.npz in `folder`, else in the game's pack (the user's first), else where a new one is written:
+    the built-in pack config/games/<game>/."""
+    if folder is not None:
+        return folder / FILE
+    found = games.pack_file(game, FILE) if games.get(game).id == game else None   # never another game's
+    return found or games.BUILTIN_DIR / game / FILE
 
 
 def load(game: str, folder: Path | None = None) -> Detector | None:
-    """The detector for `game`, or None if there is none. Raises DetectorMismatch for another encoder."""
+    """The detector for `game` (menus.npz in its pack, or in `folder`), or None if there is none.
+    Raises DetectorMismatch for another encoder."""
     file = path_for(game, folder)
     if not file.is_file():
         return None

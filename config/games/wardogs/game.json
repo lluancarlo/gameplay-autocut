@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "_note": "Game pack: WarDogs. Settings only; menus.npz beside this file is the menu detector (tools/menu_detector.py, sparse labels).",
+  "name": "WarDogs",
+  "judge_name": "WarDogs, a 100-player 3-team first-person shooter (points come from holding control zones, kills pay cash, friendly fire is on); the fun moments are multi-kills, clutch or close gunfights, long-range or sniper kills, vehicle kills and explosions, funny reactions from the player, and a round win or defeat",
+  "game_language": "en",
+  "webcam": [0.0058, 0.0167, 0.276, 0.369],
+  "_webcam_note": "The facecam overlay [x, y, w, h] (0..1): OCR blanks it, so its text and chat are never read.",
+  "moments": {
+    "sound_groups": {"siren": [], "vehicle": ["Vehicle", "Motor vehicle (road)", "Car", "Engine", "Helicopter", "Aircraft"]},
+    "sound_density": {"weight": 0.3},
+    "ocr": {
+      "lexicon": {
+        "achievement": ["victory", "zone captured", "zone secured", "objective complete"],
+        "failure": ["defeat", "you died", "eliminated"]
+      }
+    }
+  },
+  "_moments_note": "Overrides of config/moments.json. No sirens in WarDogs; helicopters and aircraft are vehicles. Gunshot/machine-gun classes fire most here, so the share of the last seconds with gunfire is blended into the action curve (sound_density.weight). English outcome texts.",
+  "rules": []
+}

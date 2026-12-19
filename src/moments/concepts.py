@@ -1,4 +1,4 @@
-"""Score image embeddings against the prompt bank (config/events.npz).
+"""Score image embeddings against the prompt bank (config/events.npz, or a game pack's own).
 
 A concept's score for a frame is SigLIP 2's sigmoid probability that the frame
 matches the concept's averaged prompt embedding. It is image-text similarity,
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import config
+from .. import config, games
 from . import vision
 
 
@@ -36,6 +36,20 @@ class BankMismatch(RuntimeError):
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def folder_for(game: str | None) -> Path:
+    """Where the game's prompt bank is: its pack folder when the pack has its own events.npz with its
+    events.json beside it (built by tools/build_prompt_bank.py --game <id>, with every concept the engine
+    needs), else config/."""
+    own = games.pack_file(game, "events.npz")
+    return own.parent if own is not None and (own.parent / "events.json").is_file() else config.CONFIG_DIR
+
+
+def describe(folder: Path) -> dict[str, str]:
+    """Concept -> its first prompt, from the events.json beside the bank (shown to the AI review)."""
+    events = json.loads((folder / "events.json").read_text(encoding="utf-8"))["concepts"]
+    return {name: entry["prompts"][0] for name, entry in events.items()}
 
 
 def load(folder: Path | None = None) -> Bank:

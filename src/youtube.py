@@ -149,6 +149,7 @@ class Short:
     vertical: bool = False            # short enough to be a Short, going by YouTube's duration
     event: str = ""                   # what the AI review saw in the cut ("chase", "crash"...)
     ai_score: int | None = None       # and the 0-10 it gave it
+    moment: dict = field(default_factory=dict)   # what was in the clip (learning.fingerprint), set at render
 
     @property
     def key(self) -> str:
@@ -186,6 +187,8 @@ class Short:
     @classmethod
     def from_json(cls, raw: dict) -> "Short":
         known = {k: raw.get(k) for k in cls.__dataclass_fields__ if raw.get(k) is not None}
+        if not isinstance(known.get("moment", {}), dict):
+            known.pop("moment")                  # a hand edit gone wrong: the short is kept without it
         return cls(**known)
 
 
@@ -299,16 +302,19 @@ class VideoList:
                 if keep_cuts and ours is not None and theirs.start is not None:
                     ours.start, ours.end = theirs.start, theirs.end     # Create rendered it again
                     ours.event, ours.ai_score = theirs.event, theirs.ai_score
+                    ours.moment = theirs.moment or ours.moment
                 if ours is None:
                     self.shorts.append(theirs)
                     mine[theirs.key] = theirs
                     added.append(theirs)
                 elif theirs.uploaded and not ours.uploaded:
                     ours.take_upload(theirs)
+                if ours is not None and not ours.moment and theirs.moment:
+                    ours.moment = theirs.moment          # written by Create after this copy was read
             self.channel = self.channel or on_disk.channel
         data = {"_note": "Written by Gameplay AutoCut: the shorts to upload and the videos on your channel.",
                 "channel": self.channel,
-                "videos": [{k: v for k, v in asdict(s).items() if v not in (None, "", False)} for s in self.shorts]}
+                "videos": [{k: v for k, v in asdict(s).items() if v not in (None, "", False, {})} for s in self.shorts]}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         _write_atomic(self.path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         return added
@@ -394,12 +400,14 @@ def _write_atomic(path: Path, text: str) -> None:
 
 
 def record_render(game: str, made: list[tuple[Path, float, float, str, str]],
-                  retitled: set[str] = frozenset(), reviews: dict[Path, dict] | None = None) -> None:
+                  retitled: set[str] = frozenset(), reviews: dict[Path, dict] | None = None,
+                  moments: dict[Path, dict] | None = None) -> None:
     """Create rendered these (file, start, end, title, description): add them to the video list.
 
     A file already listed keeps its edited title, description, date and upload; only its cut is
     refreshed -- except the title of a file named in `retitled` (its Title text was typed in Create: the
-    newer word). Shorts listed before and not rendered now stay. `reviews`: the AI review by file.
+    newer word). Shorts listed before and not rendered now stay. `reviews`: the AI review by file;
+    `moments`: the fingerprint by file (learning.fingerprint), which stays on the short once uploaded.
     """
     videos = VideoList.load()
     listed = {s.key: s for s in videos.shorts}
@@ -413,6 +421,8 @@ def record_render(game: str, made: list[tuple[Path, float, float, str, str]],
         short.start, short.end, short.game = round(start, 2), round(end, 2), game
         review = (reviews or {}).get(file) or {}
         short.event, short.ai_score = str(review.get("event") or ""), review.get("score")
+        if (moments or {}).get(file) and not short.uploaded:
+            short.moment = dict(moments[file])       # an uploaded short keeps the cut it was posted with
         if file.name in retitled and not short.uploaded:
             short.title = title
     videos.save()

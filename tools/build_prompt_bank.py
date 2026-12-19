@@ -4,6 +4,12 @@ Developer tool, never run by the app. The app ships only SigLIP 2's image
 encoder; the text side runs here, once, and its output is versioned:
 
     python tools/build_prompt_bank.py
+    python tools/build_prompt_bank.py --game gta6     # a game pack's own bank: config/games/gta6/events.json
+    python tools/build_prompt_bank.py --folder D:/my/pack   # any folder with an events.json
+
+A pack's own events.json replaces the shared one for that game, so it must keep
+the concepts the engine relies on ("non_gameplay", "ordinary") -- copy
+config/events.json and add or change concepts.
 
 Downloads (once, into cache/dev-hf, not shipped): the ONNX text encoder
 (1.1 GB) and the tokenizer, both pinned to the same revision as the image
@@ -14,6 +20,7 @@ pinned revision below (exp(4.7244531) and -16.7717247).
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
@@ -35,8 +42,7 @@ TEXT_FILES = {
     "onnx/text_model.onnx": "baf12d941beabafafb14f7b4adb38dc15be18681b964a84410ec53d9d65e6293",
     "tokenizer.json": "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322",
 }
-EVENTS = ROOT / "config" / "events.json"
-BANK = ROOT / "config" / "events.npz"
+CONFIG = ROOT / "config"
 
 
 def sha256(path: Path) -> str:
@@ -69,11 +75,19 @@ def tokenize(tokenizer, texts: list[str]) -> np.ndarray:
     return ids
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     import onnxruntime as ort
     from tokenizers import Tokenizer
 
-    events = json.loads(EVENTS.read_text(encoding="utf-8"))
+    parser = argparse.ArgumentParser(prog="build_prompt_bank.py", description=__doc__.splitlines()[0])
+    parser.add_argument("--game", help="Build the bank of the built-in game pack config/games/<game>/.")
+    parser.add_argument("--folder", type=Path, help="Build the bank of the events.json in this folder.")
+    args = parser.parse_args(argv)
+    folder = args.folder or (CONFIG / "games" / args.game if args.game else CONFIG)
+    events_file, bank_file = folder / "events.json", folder / "events.npz"
+    if not events_file.is_file():
+        raise SystemExit(f"No events.json in {folder}")
+    events = json.loads(events_file.read_text(encoding="utf-8"))
     prompts, owners = [], []
     for concept, entry in events["concepts"].items():
         for prompt in entry["prompts"]:
@@ -89,14 +103,14 @@ def main() -> int:
         "text_encoder": {"repo": vision.MODEL["repo"], "revision": vision.MODEL["revision"], "files": TEXT_FILES},
         "source_checkpoint": {"repo": "google/siglip2-base-patch16-224", "revision": GOOGLE_REVISION},
         "text_len": TEXT_LEN, "lowercase": True,
-        "events_json_sha256": sha256(EVENTS),
+        "events_json_sha256": sha256(events_file),
         "onnxruntime": ort.__version__,
     }
-    np.savez(BANK, embeddings=out.astype(np.float32), prompts=np.array(prompts), concepts=np.array(owners),
+    np.savez(bank_file, embeddings=out.astype(np.float32), prompts=np.array(prompts), concepts=np.array(owners),
              kinds=np.array([events["concepts"][c]["kind"] for c in owners]),
              logit_scale=np.float32(math.exp(LOGIT_SCALE_RAW)), logit_bias=np.float32(LOGIT_BIAS),
              meta=json.dumps(meta))
-    print(f"{len(prompts)} prompts, {len(events['concepts'])} concepts -> {BANK.relative_to(ROOT)}")
+    print(f"{len(prompts)} prompts, {len(events['concepts'])} concepts -> {bank_file}")
     return 0
 
 

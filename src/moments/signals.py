@@ -78,6 +78,36 @@ def speech(words: list[Word], n: int, cfg: dict) -> np.ndarray:
     return np.maximum(excited, burst)
 
 
+def contrast(values: np.ndarray, window: int, span: float) -> np.ndarray:
+    """How far each second rises above the median of the `window` seconds before it, 0..1.
+
+    The same fight counts for more when it breaks out of a calm stretch than in the middle of a long one."""
+    values = np.asarray(values, dtype=float)
+    n, w = len(values), max(1, int(window))
+    if n == 0:
+        return values
+    before = np.lib.stride_tricks.sliding_window_view(np.pad(values, (w, 0), mode="edge"), w)[:n]
+    return clip01((values - np.median(before, axis=1)) / span)
+
+
+def dialogue(words: list[Word], n: int, db: np.ndarray, cfg: dict) -> np.ndarray:
+    """How heated the game's own dialogue is, per second, 0..1: no microphone needed.
+
+    The strongest of: bursts of fast talk (as `speech`), exclamations ("!" in what Whisper wrote) and lines
+    said louder than this recording's usual speech level."""
+    out = np.zeros(n)
+    if not words or n == 0:
+        return out
+    db = np.asarray(db, dtype=float)
+    seconds = [min(n - 1, int(w.start)) for w in words]
+    usual = float(np.median(db[seconds]))
+    for word, t in zip(words, seconds):
+        if "!" in word.text:
+            out[t] = max(out[t], cfg["exclaim"])
+        out[t] = max(out[t], (db[t] - usual - cfg["loud_floor_db"]) / cfg["loud_span_db"])
+    return clip01(np.maximum(out, speech(words, n, cfg)))
+
+
 def normalize(text: str) -> str:
     text = unicodedata.normalize("NFKD", text.lower())
     text = "".join(c for c in text if not unicodedata.combining(c))

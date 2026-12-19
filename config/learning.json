@@ -1,0 +1,42 @@
+{
+  "_note": "Learning from the channel (src/learning.py): after each Channel > Report Refresh, the shorts' YouTube results are held against what was in each clip (its fingerprint, saved at render). Nothing changes until min_shorts mature shorts have a fingerprint. Switch it off or reset it in Settings.",
+
+  "enabled": true,
+  "_enabled_note": "The default of the Settings switch; the switch itself is kept in cache/learning.json.",
+
+  "min_age_days": 7,
+  "min_views": 30,
+  "min_shorts": 20,
+  "_mature_note": "A short counts once it has been public min_age_days and has min_views views. Learning starts at min_shorts of them, per game when that game has min_shorts, else channel-wide.",
+
+  "baseline_shorts": 60,
+  "metrics": ["stayed", "percent", "likes_per_1000", "subscribers_per_1000", "shares_per_1000", "log_views"],
+  "_success_note": "Success of a short = the mean of its z-scores on these metrics against the median of the channel's newest baseline_shorts public shorts.",
+
+  "shrink": 20,
+  "gain": 0.5,
+  "multiplier_min": 0.7,
+  "multiplier_max": 1.4,
+  "min_effect": 0.05,
+  "feature": "max",
+  "_lift_note": "Per signal: the mean success of the clips where it was strongest (top half by its 'feature' inside the clip, mean or max) minus the rest, times n/(n+shrink). Weight multiplier = 1 + gain * lift, clamped. A lesson is shown when the multiplier moves more than min_effect.",
+
+  "event_min": 3,
+  "bonus_per_lift": 8,
+  "bonus_max": 6,
+  "_event_note": "Per kind of moment (the AI's event, else the label) with event_min shorts or more: its lift against the others becomes a score bonus of bonus_per_lift points per unit, within +-bonus_max.",
+
+  "length_bins": [20, 35, 60],
+  "_length_note": "Short lengths (seconds) compared for the note given to the AI review: under 20, 20-35, 35-60, over 60.",
+
+  "first_action_level": 0.5,
+  "skip_signals": ["menu"],
+  "_fingerprint_note": "Fingerprint: seconds from the clip start until the overall curve reaches first_action_level; curves named in skip_signals are left out.",
+
+  "names": {
+    "loudness": "loud moments", "reaction": "voice reactions", "action": "game action", "speech": "talking",
+    "keywords": "hype words", "vehicle": "vehicle sounds", "siren": "sirens", "crash": "crashes",
+    "vision": "on-screen action", "novelty": "unusual sounds", "text": "on-screen text", "contrast": "calm-then-action",
+    "dialogue": "game dialogue"
+  }
+}

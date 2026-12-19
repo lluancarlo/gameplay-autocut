@@ -68,9 +68,10 @@ MODELS = {
     },
 }
 MODEL = MODELS["4b"]
-PROMPT_VERSION = "v8"   # part of the cache key: a new prompt is a new review (v4: the uncritical first try;
+PROMPT_VERSION = "v9"   # part of the cache key: a new prompt is a new review (v4: the uncritical first try;
                         # v5: no loudness or motion in the timeline; v6: showed "a building collapsing";
-                        # v7: answers drifted with the previous request, llama.cpp prompt cache)
+                        # v7: answers drifted with the previous request, llama.cpp prompt cache;
+                        # v8: frame numbers; v9: a hook score, the channel note, pairs read the dossier)
 
 
 def model_for(cfg: dict) -> dict:
@@ -91,16 +92,18 @@ SCHEMA = {
         "score": {"type": "integer", "minimum": 0, "maximum": 10},
         "event": {"type": "string", "enum": list(EVENTS)},
         "action_starts_frame": {"type": "integer", "minimum": 1},
+        "hook": {"type": "integer", "minimum": 0, "maximum": 10},
         "best_moment_frame": {"type": "integer", "minimum": 1},
         "title": {"type": "string"},
         "description": {"type": "string"},
     },
-    "required": ["what_happens", "why", "score", "event", "action_starts_frame", "best_moment_frame", "title",
-                 "description"],
+    "required": ["what_happens", "why", "score", "event", "action_starts_frame", "hook", "best_moment_frame",
+                 "title", "description"],
 }
 PAIR_SCHEMA = {
     "type": "object",
-    "properties": {"better": {"type": "string", "enum": ["A", "B"]}, "why": {"type": "string"}},
+    # `why` held short: with the dossiers to read it argued at length and ran out of tokens mid-JSON.
+    "properties": {"better": {"type": "string", "enum": ["A", "B"]}, "why": {"type": "string", "maxLength": 300}},
     "required": ["better", "why"],
 }
 
@@ -175,10 +178,20 @@ class Server:
                                     "json_schema": {"name": "review", "schema": schema or SCHEMA}}}
         request = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions",
                                          data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=timeout) as reply:
-            data = json.loads(reply.read())
-        text = data["choices"][0]["message"]["content"]
-        return json.loads(text[text.find("{"):text.rfind("}") + 1]) if raw else parse(text)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as reply:
+                data = json.loads(reply.read())
+        except urllib.error.HTTPError as error:
+            body = error.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"the AI review answered HTTP {error.code}: {' '.join(body.split())[:200]}") from None
+        choice = data["choices"][0]
+        text = choice["message"]["content"] or ""
+        try:
+            return json.loads(text[text.find("{"):text.rfind("}") + 1]) if raw else parse(text)
+        except ValueError:
+            used = (data.get("usage") or {}).get("completion_tokens", "?")
+            raise RuntimeError(f"unreadable answer (stop: {choice.get('finish_reason')}, {used} tokens): "
+                               f"{' '.join(text.split())[:160]!r}") from None
 
     def stop(self) -> None:
         if self.process is not None and self.process.poll() is None:
@@ -191,11 +204,22 @@ def parse(text: str) -> dict:
     start, end = text.find("{"), text.rfind("}")
     data = json.loads(text[start:end + 1])
     data["score"] = max(0, min(10, int(data.get("score", 0))))
+    data["hook"] = _hook(data.get("hook"))
     if data.get("event") not in EVENTS:
         data["event"] = "other"
     for key in ("title", "description", "why", "what_happens"):
         data[key] = str(data.get(key, "")).strip()
     return data
+
+
+def _hook(value) -> int | None:
+    """The hook 0-10, clamped; None when the model gave none (the AI score stands in for it)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        return max(0, min(10, int(round(float(value)))))
+    except (ValueError, OverflowError):   # "x", NaN, Infinity
+        return None
 
 
 def frames(path: Path, start: float, end: float, count: int, width: int, cancel: video_io.Canceller) -> list[bytes]:
@@ -406,7 +430,7 @@ def _without(explanation: str, hidden: list[str]) -> str:
 
 
 def dossier(moment, start: float, end: float, heard, screen, game: str, pieces: list | None = None,
-            signals=None, at: list[float] | None = None) -> str:
+            signals=None, at: list[float] | None = None, limit: int = 4000) -> str:
     """Everything known about [start, end), as text the model can read (only its gameplay `pieces`)."""
     pieces = pieces or [(start, end)]
     length = sum(b - a for a, b in pieces)
@@ -422,7 +446,7 @@ def dossier(moment, start: float, end: float, heard, screen, game: str, pieces: 
     if getattr(moment, "marked", None) is not None:
         lines.append('The player said "clipar agora" (clip now) right after this clip: they found what just '
                      "happened worth clipping. Judge those seconds and say where that action began.")
-    rows = timeline(moment, pieces, heard, screen, signals, at)
+    rows = timeline(moment, pieces, heard, screen, signals, at, limit)
     if rows:
         lines.append("Timeline (second of the clip: what was detected). sound: the detector's confidence, 0-1; "
                      "loud +N dB: louder than the rest of this clip; motion xN: N times more movement in the "
@@ -451,6 +475,8 @@ and the timeline show; do not invent events. Answer in this order:
 - event: the event type.
 - action_starts_frame: the number of the first frame (1-{count}) where the action is already happening;
   1 if it is happening from the start.
+- hook 0-10: the short starts there. Would its first 2 seconds stop a viewer who is scrolling past?
+  0-2 nothing is happening yet, 5 something is starting, 8-10 it grabs you at once.
 - best_moment_frame: the number of the single most striking frame (1-{count}); it opens the short as a teaser.
 - title: short and catchy, in natural {lang_name}, the way {creator} would post it (max 60 characters, at
   most one emoji, no hashtags, no literal translations, nothing the frames do not show). Good titles look
@@ -477,13 +503,22 @@ def language(cfg: dict) -> dict:
     return LANGUAGES.get(cfg.get("language", "pt"), LANGUAGES["pt"])
 
 
+def channel_line(note: str) -> str:
+    """What the channel's results taught (learning.note), as one prompt line; "" when there is none."""
+    note = " ".join(str(note or "").split())
+    if not note:
+        return ""
+    return "\n" + (note if note.lower().startswith("on this channel") else "On this channel, " + note)
+
+
 def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict, cache: Path, *, log, progress,
            cancel: video_io.Canceller, skip: threading.Event | None = None, menus: list | None = None,
-           signals=None) -> dict:
+           signals=None, note: str = "") -> dict:
     """Review the strongest candidates in order; returns a summary. Moments get .ai and a new .score.
 
     `menus`: the [start, end) seconds the analysis took out as menus; never shown, never counted.
-    cfg["game"] names the game; cfg["cache_tag"] keeps each game's answers apart."""
+    cfg["game"] names the game; cfg["cache_tag"] keeps each game's answers apart. `note`: one line on what
+    works on this channel (learning.note), told to new reviews; cached answers are kept as they are."""
     menus = [tuple(span) for span in menus or []]
     if cfg.get("review_all", True):
         budget = len(moments)   # every candidate: the minimum AI score decides what is kept, not a quota
@@ -523,7 +558,7 @@ def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict,
             if key not in store:
                 tick = time.perf_counter()
                 try:
-                    store[key] = _judge(server(), path, moment, heard, screen, cfg, cancel, menus, signals)
+                    store[key] = _judge(server(), path, moment, heard, screen, cfg, cancel, menus, signals, note)
                 except video_io.Cancelled:
                     raise
                 except Exception as error:  # noqa: BLE001 -- one bad answer does not stop the review
@@ -541,7 +576,8 @@ def review(path: Path, duration: float, moments: list, heard, screen, cfg: dict,
         # Always, not only when the model was started for new reviews: the comparisons are cached too, and
         # skipping them made a reopened recording rank its clips differently from the first run.
         if not summary["skipped"] and cfg.get("rerank_top", 0) > 1:
-            summary["reranked"] = _rerank(server, path, moments, store, store_file, cfg, log, cancel, menus)
+            summary["reranked"] = _rerank(server, path, moments, store, store_file, cfg, log, cancel, menus,
+                                          heard, screen, signals)
     finally:
         for running in servers:
             running.stop()
@@ -591,7 +627,7 @@ def gameplay_frames(path: Path, pieces: list, count: int, width: int, cancel) ->
 
 
 def _judge(server: Server, path: Path, moment, heard, screen, cfg: dict, cancel, menus: list | None = None,
-           signals=None) -> dict:
+           signals=None, note: str = "") -> dict:
     lead = float(cfg["look_before_s"])
     start, end = max(0.0, moment.start - lead), moment.end
     pieces = subtract(start, end, menus or []) or [(start, end)]
@@ -603,8 +639,9 @@ def _judge(server: Server, path: Path, moment, heard, screen, cfg: dict, cancel,
     if not pictures:
         raise RuntimeError("no frames")
     lang = language(cfg)
-    text = PROMPT.format(dossier=dossier(moment, start, end, heard, screen, cfg["game"], pieces, signals, at),
-                         count=len(pictures), frame_list=", ".join(f"{i}: {x:.1f}" for i, x in enumerate(at, 1)),
+    known = dossier(moment, start, end, heard, screen, cfg["game"], pieces, signals, at) + channel_line(note)
+    text = PROMPT.format(dossier=known, count=len(pictures),
+                         frame_list=", ".join(f"{i}: {x:.1f}" for i, x in enumerate(at, 1)),
                          peak=f"{peak:.0f}" if peak is not None else "?", game=cfg["game"],
                          lang_name=lang["name"], creator=lang["creator"],
                          examples=", ".join(f'"{e}"' for e in lang["examples"]))
@@ -673,9 +710,8 @@ def _apply(moment, answer: dict, cfg: dict) -> None:
         best = real(answer["best_moment_at"])
         # The teaser shows something from the clip itself, never from the seconds before it.
         moment.ai["best_at"] = round(min(max(best, moment.start + 0.75), moment.end - 0.75), 2)
-    weight = float(cfg["weight"])
-    base = moment.detector_score or moment.score
-    moment.score = int(round(weight * answer["score"] * 10 + (1 - weight) * base))
+    moment.ai["hook"] = _hook(answer.get("hook"))
+    moment.score = blend(answer["score"], moment.ai["hook"], moment.detector_score or moment.score, cfg)
     begins = real(answer.get("action_starts_at", 0))
     proposed = max(0.0, begins - float(cfg["pre_roll_s"]))
     if moment.start - float(cfg["look_before_s"]) <= proposed < moment.end - 8 and abs(proposed - moment.start) >= 2:
@@ -683,13 +719,42 @@ def _apply(moment, answer: dict, cfg: dict) -> None:
         moment.start = round(proposed, 2)
 
 
+def score_weights(cfg: dict) -> tuple[float, float, float]:
+    """(ai, detector, hook) shares of the final score, adding up to 1. cfg["score_weights"]; a config without
+    it keeps the old single `weight` (the AI's share, no hook)."""
+    given = cfg.get("score_weights")
+    if given:
+        ai, det, hook = (max(0.0, float(given.get(k, 0))) for k in ("ai", "detector", "hook"))
+    else:
+        ai = float(cfg.get("weight", 0.6))
+        det, hook = 1 - ai, 0.0
+    total = ai + det + hook
+    return (ai / total, det / total, hook / total) if total > 0 else (0.0, 1.0, 0.0)
+
+
+def blend(ai: int, hook: int | None, detector: float, cfg: dict) -> int:
+    """The final 0-100 score: the AI's 0-10 and hook 0-10 (x10) and the detectors' score, by score_weights.
+    No hook (an old answer, or the model left it out): the AI score stands in for it."""
+    w_ai, w_det, w_hook = score_weights(cfg)
+    hook = ai if hook is None else hook
+    return int(round(w_ai * ai * 10 + w_det * detector + w_hook * hook * 10))
+
+
 PAIR_PROMPT = """Two candidate clips from the same {game} recording. The first {a} images are clip A in order, the next
 {b} are clip B. Which one makes the better YouTube Short / TikTok on its own -- more exciting, funnier or more
-spectacular from the first seconds? Answer A or B and why, briefly. Clip A: {ta}. Clip B: {tb}."""
+spectacular from the first seconds? Answer A or B, and why in one short sentence. Clip A: {ta}. Clip B: {tb}.
+
+What is known about clip A:
+{da}
+
+What is known about clip B:
+{db}"""
+PAIR_DOSSIER = 1800   # characters of timeline per clip in a comparison (two clips share one prompt)
+PAIR_TOKENS = 250     # the answer: room for the 300-character why and the JSON around it
 
 
 def _rerank(server, path: Path, moments: list, store: dict, store_file: Path, cfg: dict, log, cancel,
-            menus: list | None = None) -> int:
+            menus: list | None = None, heard=None, screen=None, signals=None) -> int:
     """One bubble pass over the top reviewed moments, comparing neighbours two at a time.
 
     Absolute 0-10 scores drift from one answer to the next; "which of these two
@@ -707,17 +772,18 @@ def _rerank(server, path: Path, moments: list, store: dict, store_file: Path, cf
         a, b = top[i], top[i + 1]
         key = f"pair:{_key(a, menus, 0)}|{_key(b, menus, 0)}"
         if key not in store:
-            pics = [gameplay_frames(path, subtract(m.start, m.end, menus or []) or [(m.start, m.end)], 4, 384,
-                                    cancel)[0] for m in (a, b)]
+            pieces = [subtract(m.start, m.end, menus or []) or [(m.start, m.end)] for m in (a, b)]
+            pics = [gameplay_frames(path, p, 4, 384, cancel)[0] for p in pieces]
             if not pics[0] or not pics[1]:
                 continue
+            notes = [pair_dossier(m, p, heard, screen, cfg, signals) for m, p in zip((a, b), pieces)]
             text = PAIR_PROMPT.format(game=cfg["game"], a=len(pics[0]), b=len(pics[1]),
-                                      ta=a.ai.get("title", ""), tb=b.ai.get("title", ""))
+                                      ta=a.ai.get("title", ""), tb=b.ai.get("title", ""), da=notes[0], db=notes[1])
             content = [{"type": "text", "text": text}] + [
                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(p).decode()}}
                 for p in pics[0] + pics[1]]
             try:
-                store[key] = server().ask(content, 150, schema=PAIR_SCHEMA, raw=True)
+                store[key] = server().ask(content, PAIR_TOKENS, schema=PAIR_SCHEMA, raw=True)
             except Exception as error:  # noqa: BLE001
                 log(f"   ⚠️  Comparison skipped: {error}")
                 continue
@@ -727,3 +793,12 @@ def _rerank(server, path: Path, moments: list, store: dict, store_file: Path, cf
             top[i], top[i + 1] = b, a
             swaps += 1
     return swaps
+
+
+def pair_dossier(moment, pieces: list, heard, screen, cfg: dict, signals=None) -> str:
+    """The clip's dossier for a comparison, shorter and without frame numbers (two clips share the images);
+    "(nothing known)" without the analysis behind it."""
+    if heard is None:
+        return "(nothing known)"
+    return dossier(moment, pieces[0][0], pieces[-1][1], heard, screen, cfg["game"], pieces, signals,
+                   limit=PAIR_DOSSIER)
