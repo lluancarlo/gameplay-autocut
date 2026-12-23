@@ -373,7 +373,7 @@ def preview_clip(
     settings = settings or shorts.Settings.load()
     info = video_io.probe(source)
     if mode == "webcam":
-        graph, label = shorts.webcam_filtergraph(info.width, info.height, settings)
+        graph, label = shorts.webcam_filtergraph(info.width, info.height, settings, transfer=info.transfer)
         return video_io.render_still(source, dest, graph, at, out_label=label, cancel=cancel)
     layout = shorts.plan(info, settings)
     graph, label = shorts.filtergraph(layout, settings)

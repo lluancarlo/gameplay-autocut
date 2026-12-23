@@ -53,5 +53,12 @@
     "rect": [0.0058, 0.0167, 0.276, 0.369],
     "game_rect": null,
     "gap": 12
+  },
+
+  "hdr": {
+    "_note": "HDR recordings (HDR10/PQ, as the PS5 records with HDR on; HLG) are tone-mapped to SDR BT.709 in every render, thumbnail and preview frame, and the short is tagged SDR. Without it the short comes out grey and dim, since VLC and the platforms read the HDR values as SDR. tonemap: ffmpeg's tonemap curve (reinhard, mobius, hable, clip). npl: the nits that map to SDR white; higher = darker. desat: highlight desaturation, 0 = none. reinhard at 130 matches the app's preview (measured on a GTA VI daylight frame).",
+    "tonemap": "reinhard",
+    "npl": 130,
+    "desat": 0
   }
 }
