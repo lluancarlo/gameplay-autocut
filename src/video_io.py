@@ -103,10 +103,78 @@ class VideoInfo:
     height: int
     fps: float
     duration: float
+    transfer: str = ""   # the video's transfer curve as ffmpeg names it; HDR_TRANSFERS for HDR, else ""
 
     @property
     def aspect(self) -> float:
         return self.width / self.height if self.height else 0.0
+
+    @property
+    def hdr(self) -> bool:
+        return self.transfer in HDR_TRANSFERS
+
+
+# PQ (HDR10, what the PS5 records in HDR) and HLG. Encoded as plain SDR, these
+# come out grey and dim: the curve packs 0-10,000 nits into the code values, so
+# daylight sits mid-range, and BT.2020's wide gamut reads as washed-out colour.
+HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
+
+
+@lru_cache(maxsize=64)
+def _transfer(path: str, _stamp: tuple[int, int]) -> str:
+    _code, _out, err = _capture([ffmpeg_exe(), "-hide_banner", "-i", path])
+    line = next((l for l in err.splitlines() if re.search(r"Stream #\d+:\d+.*?: Video:", l)), "")
+    return next((t for t in HDR_TRANSFERS if t in line), "")
+
+
+def transfer(path: str | Path) -> str:
+    """The first video stream's HDR transfer ("smpte2084", "arib-std-b67"), or "" for SDR.
+
+    Read from ffmpeg's own stream line: OpenCV does not report it and there is no
+    ffprobe. Cached per file version, since probe() asks for every listing.
+    """
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return ""
+    return _transfer(str(path), (stat.st_mtime_ns, stat.st_size))
+
+
+def sdr_filter(transfer_: str, width: int | None = None, height: int | None = None) -> str:
+    """Filter chain turning an HDR frame into SDR BT.709 (limited range, yuv420p); "" for SDR.
+
+    Scale first, to `width`x`height` (-2 keeps the aspect), when given: the tone map
+    runs in 32-bit float RGB, and at 4K it is slower than real time -- at the size the
+    short uses, it costs little. Curve and white level: config/shorts.json "hdr",
+    tuned to match the app's preview (Qt's own tone map).
+    """
+    if transfer_ not in HDR_TRANSFERS:
+        return ""
+    from . import config
+
+    cfg = config.load("shorts").get("hdr", {})
+    curve = cfg.get("tonemap", "reinhard")
+    npl = float(cfg.get("npl", 130))
+    desat = float(cfg.get("desat", 0))
+    steps = []
+    if width or height:
+        steps.append(f"scale={width or -2}:{height or -2}")
+    steps += [
+        f"zscale=t=linear:npl={npl:g}", "format=gbrpf32le", "zscale=p=bt709",
+        f"tonemap={curve}:desat={desat:g}", "zscale=t=bt709:m=bt709:r=tv", "format=yuv420p",
+    ]
+    return ",".join(steps)
+
+
+def color_args(transfer_: str) -> list[str]:
+    """Encoder flags tagging the output SDR BT.709 when the source was HDR (tone-mapped by sdr_filter).
+
+    Without them ffmpeg copies the source's BT.2020/PQ tags onto 8-bit SDR pixels,
+    and players such as VLC then treat the short as HDR.
+    """
+    if transfer_ not in HDR_TRANSFERS:
+        return []
+    return ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
 
 
 def probe(path: str | Path) -> VideoInfo:
@@ -126,7 +194,7 @@ def probe(path: str | Path) -> VideoInfo:
         cap.release()
 
     duration = frames / fps if fps > 0 else 0.0
-    return VideoInfo(path, width, height, fps, duration)
+    return VideoInfo(path, width, height, fps, duration, transfer(path))
 
 
 def _capture(
@@ -271,7 +339,7 @@ def render(
         "-map", f"[{out_label}]",
         "-map", "0:a?",
         "-c:v", codec, *options,
-        "-pix_fmt", "yuv420p",
+        "-pix_fmt", "yuv420p", *color_args(transfer(path)),
         "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
         str(dest),
@@ -358,9 +426,10 @@ def thumbnail(
 ) -> Path:
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    vf = sdr_filter(transfer(path), width, -2) or f"scale={width}:-2"
     _run(
         [ffmpeg_exe(), "-y", "-loglevel", "error", "-ss", f"{max(0.0, timestamp):.3f}",
-         "-i", str(path), "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "4", str(dest)],
+         "-i", str(path), "-frames:v", "1", "-vf", vf, "-q:v", "4", str(dest)],
         cancel,
     )
     return dest

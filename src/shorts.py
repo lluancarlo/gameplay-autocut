@@ -117,6 +117,7 @@ class Layout:
     visible_w: int  # what survives the crop to the canvas
     visible_h: int
     crop: tuple[int, int, int, int]
+    transfer: str = ""  # the source's HDR transfer (video_io.HDR_TRANSFERS), or "": the graph tone-maps to SDR
 
     @property
     def bar_h(self) -> int:
@@ -207,6 +208,7 @@ def plan(info: video_io.VideoInfo, settings: Settings) -> Layout:
         visible_w=min(settings.canvas_w, inset_w),
         visible_h=min(settings.canvas_h, inset_h),
         crop=settings.crop,
+        transfer=getattr(info, "transfer", ""),   # duck-typed infos (the preview, tests) carry no transfer
     )
 
 
@@ -264,7 +266,12 @@ def filtergraph(layout: Layout, settings: Settings, source: str = "0:v", out: st
         f",setsar=1[{out}]"
     )
 
-    graph = ";".join([f"[{source}]split=2[bg{tag}][fg{tag}]", background, foreground, overlay])
+    head = []
+    sdr = video_io.sdr_filter(layout.transfer, height=min(layout.source_h, layout.scale_h))
+    if sdr:   # tone-map once, at the foreground's size (the blurred cover needs no more), before the split
+        head.append(f"[{source}]{sdr}[sdr{tag}]")
+        source = f"sdr{tag}"
+    graph = ";".join([*head, f"[{source}]split=2[bg{tag}][fg{tag}]", background, foreground, overlay])
     return graph, out
 
 
@@ -294,13 +301,29 @@ def webcam_geometry(source_w: int, source_h: int, settings: Settings) -> dict:
 
 
 def webcam_filtergraph(source_w: int, source_h: int, settings: Settings, source: str = "0:v",
-                       out: str = "out", tag: str = "") -> tuple[str, str]:
-    """filter_complex for the "webcam" layout: blurred backdrop, webcam stacked over the gameplay square."""
-    g = webcam_geometry(source_w, source_h, settings)
+                       out: str = "out", tag: str = "", transfer: str = "") -> tuple[str, str]:
+    """filter_complex for the "webcam" layout: blurred backdrop, webcam stacked over the gameplay square.
+
+    An HDR source (`transfer`) is tone-mapped first, scaled down only as far as both
+    crops still fill the canvas width: the rects are fractions of the frame, so the
+    geometry is the same at the smaller size.
+    """
     cw, ch = settings.canvas_w, settings.canvas_h
+    head = []
+    if transfer in video_io.HDR_TRANSFERS:
+        full = webcam_geometry(source_w, source_h, settings)
+        factor = min(1.0, max(cw / full["cam_crop"][2], cw / full["game_crop"][2]))
+        if factor < 1.0:
+            source_w, source_h = _even(source_w * factor), _even(source_h * factor)
+            head.append(f"[{source}]{video_io.sdr_filter(transfer, source_w, source_h)}[sdr{tag}]")
+        else:
+            head.append(f"[{source}]{video_io.sdr_filter(transfer)}[sdr{tag}]")
+        source = f"sdr{tag}"
+    g = webcam_geometry(source_w, source_h, settings)
     cx, cy, cwid, chei = g["cam_crop"]
     gx, gy, gwid, ghei = g["game_crop"]
     graph = ";".join([
+        *head,
         f"[{source}]split=3[bg{tag}][c{tag}][g{tag}]",
         _background(settings, cw, ch, tag),
         f"[c{tag}]crop={cwid}:{chei}:{cx}:{cy},scale={cw}:{g['cam_h']}[cam{tag}]",

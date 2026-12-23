@@ -119,7 +119,8 @@ def render(source: Path, dest: Path, short: Short, settings: shorts.Settings, in
     graph, layout = [], shorts.plan(info, settings)
     for i, (_start, length) in enumerate(pieces):
         if mode == "webcam":
-            graph.append(shorts.webcam_filtergraph(info.width, info.height, settings, f"{i}:v", f"v{i}", tag=str(i))[0])
+            graph.append(shorts.webcam_filtergraph(info.width, info.height, settings, f"{i}:v", f"v{i}", tag=str(i),
+                                                   transfer=info.transfer)[0])
         else:
             graph.append(shorts.filtergraph(layout, settings, f"{i}:v", f"v{i}", tag=str(i))[0])
         fade_in, fade_out = boundary_fades(short, i, length)
@@ -159,7 +160,7 @@ def render(source: Path, dest: Path, short: Short, settings: shorts.Settings, in
     if audio_tracks:
         args += ["-map", f"[{audio_out}]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
     part = dest.with_name(dest.stem + ".part.mp4")     # written beside dest, renamed over it only when done:
-    args += ["-c:v", codec, *options, "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(part)]   # a cancel never truncates an existing reel
+    args += ["-c:v", codec, *options, "-pix_fmt", "yuv420p", *video_io.color_args(info.transfer), "-movflags", "+faststart", str(part)]   # a cancel never truncates an existing reel
     try:
         if progress is not None:
             video_io._run_reporting(args, short.length, progress, cancel)
