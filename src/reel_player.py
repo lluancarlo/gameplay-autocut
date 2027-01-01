@@ -413,7 +413,8 @@ class ReelPlayer(QWidget):
         self.frame_s = 1 / 30
         self._piece = 0
         self._settle = 0.0
-        self._file_pos = 0.0
+        self._file_pos = 0.0           # the playhead, in seconds of the recording
+        self.offset = 0.0              # the recording second at the file's second 0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -474,11 +475,12 @@ class ReelPlayer(QWidget):
     # -- what plays
 
     def show_preview(self, source: Path, reel: Reel, settings: shorts.Settings, mode: str, fps: float,
-                     play: bool = True) -> None:
-        """Play `reel` (pieces of the recording `source`) framed as the render will frame it."""
+                     play: bool = True, offset: float = 0.0) -> None:
+        """Play `reel` (pieces of a recording, in its seconds) framed as the render will frame it, from `source`:
+        the recording, or a part of it whose second 0 is the recording's second `offset` (a reel's preview)."""
         self.settings, self.mode = settings, mode
         self.bar.color = PIECE_COLOR
-        self._load(source, reel, file_mode=False, fps=fps, play=play)
+        self._load(source, reel, file_mode=False, fps=fps, play=play, offset=offset)
 
     def show_file(self, path: Path, fps: float, play: bool = True) -> None:
         """Play a rendered reel as it is.
@@ -487,7 +489,7 @@ class ReelPlayer(QWidget):
         known duration is used at once; a placeholder that stood in for it would make the bar a
         billion seconds long (a broken clock, and every click a seek past the end)."""
         self.bar.color = FILE_COLOR
-        self._load(path, Reel([(0.0, 1e9)]), file_mode=True, fps=fps, play=play)
+        self._load(path, Reel([(0.0, 1e9)]), file_mode=True, fps=fps, play=play, offset=0.0)
         self._duration(self.player.duration())
 
     def set_template(self, template: Template, title: str = "", words: list | None = None,
@@ -539,8 +541,9 @@ class ReelPlayer(QWidget):
         url = self.player.source()
         return Path(url.toLocalFile()) if url.isLocalFile() else None
 
-    def _load(self, path: Path, reel: Reel, *, file_mode: bool, fps: float, play: bool) -> None:
+    def _load(self, path: Path, reel: Reel, *, file_mode: bool, fps: float, play: bool, offset: float) -> None:
         self.file_mode = file_mode
+        self.offset = offset
         self.frame_s = 1 / fps if fps > 0 else 1 / 30
         keep = self.position() if self.source() == path and self.reel is not None else 0.0
         if self.source() != path:
@@ -610,7 +613,7 @@ class ReelPlayer(QWidget):
     def _goto(self, piece: int, seconds: float) -> None:
         self._piece, self._file_pos = piece, seconds
         self._settle = time.monotonic() + SETTLE_S
-        self.player.setPosition(int(seconds * 1000))
+        self.player.setPosition(int(max(0.0, seconds - self.offset) * 1000))
         self._show_time()
 
     def skip(self, seconds: float) -> None:
@@ -628,7 +631,7 @@ class ReelPlayer(QWidget):
             return
         if time.monotonic() < self._settle:
             return
-        pos = self.player.position() / 1000
+        pos = self.player.position() / 1000 + self.offset
         a, b = self.reel.pieces[self._piece]
         if self.playing():
             if pos >= b - 0.01:

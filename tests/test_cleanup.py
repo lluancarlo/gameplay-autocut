@@ -81,7 +81,8 @@ def test_over_the_limit_younger_indexes_go_oldest_first_and_nothing_else(cache, 
                               ("today", 0, str(source))):
         _file(_recording(name, used, where) / "analysis" / "0-0" / "sounds.npz", 100)
     _file(library.videos_dir() / "a" / "reels" / "keep.mp4", 500)
-    size = cleanup.size_of(library.videos_dir())
+    # the reels' folders do not count towards the limit (their cuts are only deleted by Clear cache)
+    size = cleanup.size_of(library.videos_dir()) - cleanup.reels_size()
     limit = size - 50                                       # 50 bytes over, whatever the paths add to the size
     assert _names(cleanup.plan(limit, now=NOW)) == ["videos/a/analysis/0-0/sounds.npz"]
     assert _names(cleanup.plan(1, now=NOW)) == ["videos/a/analysis/0-0/sounds.npz", "videos/b/analysis/0-0/sounds.npz"]

@@ -268,13 +268,14 @@ class ZoomBar(QWidget):
 
 
 class MainWindow(QMainWindow):
-    """Six pages in two sections. Channel: Report (channel_tab.py), which is always open, and Upload
-    (upload_tab.py). Creation: Analyze -> AI Moments -> Select -> Create (see steps.py).
+    """Six pages in three sections. Channel: Report (channel_tab.py), which is always open, and Upload
+    (upload_tab.py). Creation: Analyze -> Moments -> Select (see steps.py). Edit: the reels cut in
+    Select, of every recording (cuts.py).
 
-    AI Moments and Select unlock once a recording is analysed, Create once a clip is
-    selected; all three share one Session. While an analysis runs the others
-    are locked (their clips are about to be replaced), and while reels render
-    only Create and Report stay open. Leaving AI Moments with an unsaved cut asks first.
+    Moments and Select unlock once a recording is analysed and share one Session; Edit once a reel
+    has its cut. While an analysis runs the others are locked (their clips are about to be replaced),
+    while reels render only Edit and Report stay open, and while Select makes cuts Edit waits.
+    Leaving Moments with an unsaved cut asks first.
     """
 
     ANALYZE, CLIPS, SELECT, SHORTS, UPLOAD, CHANNEL = range(6)
@@ -304,17 +305,19 @@ class MainWindow(QMainWindow):
         self.steps = (self.analyze_tab, self.clips_tab, self.select_tab, self.shorts_tab, self.upload_tab,
                       self.channel_tab)
         pages = [(self.analyze_tab, "1  Analyze", "fa6s.magnifying-glass", "Choose a recording and find its clips"),
-                 (self.clips_tab, "2  AI Moments", "fa6s.wand-magic-sparkles", "Watch the clips and fix their cuts"),
-                 (self.select_tab, "3  Select", "fa6s.square-check", "Choose which clips become reels"),
-                 (self.shorts_tab, "4  Create", "fa6s.film", "Framing, subtitles and render"),
+                 (self.clips_tab, "2  Moments", "fa6s.wand-magic-sparkles", "Watch the clips and fix their cuts"),
+                 (self.select_tab, "3  Select", "fa6s.square-check", "Cut the clips that become reels"),
+                 (self.shorts_tab, "Edit", "fa6s.film", "Framing, subtitles and render of every reel cut"),
                  (self.upload_tab, "Upload", "fa6s.cloud-arrow-up", "Post the reels to YouTube, scheduled one a day"),
                  (self.channel_tab, "Report", "fa6s.chart-column", "How your videos are doing on YouTube")]
         sections = [("Channel", (self.CHANNEL, self.UPLOAD)),
-                    ("Creation", (self.ANALYZE, self.CLIPS, self.SELECT, self.SHORTS))]
+                    ("Creation", (self.ANALYZE, self.CLIPS, self.SELECT)),
+                    ("Edit", (self.SHORTS,))]
         self.tabs = Navigation(pages, sections, start=self.CHANNEL, logo=ICON_PATH)
         self.tabs.guard = self._may_leave
         self._current = self.CHANNEL
         self._analyzing = False
+        self._edit_focus: str | None = None       # the reel Edit opens on next (Upload's "Edit")
         self.tabs.currentChanged.connect(self._tab_changed)
         self.setCentralWidget(self.tabs)
 
@@ -322,6 +325,10 @@ class MainWindow(QMainWindow):
         self.analyze_tab.running.connect(self._analysis_running)
         self.session.picks_changed.connect(self._update_tabs)
         self.select_tab.open_clip.connect(self._open_clip)
+        self.select_tab.files_changing.connect(self.shorts_tab.release)
+        self.select_tab.cuts_made.connect(self._update_tabs)
+        self.select_tab.running.connect(lambda _on: self._update_tabs())
+        self.upload_tab.edit_requested.connect(self._edit_reel)
         self.shorts_tab.restart.connect(self._restart)
         self.shorts_tab.generated.connect(lambda: self._go(self.UPLOAD))   # all reels made: on to posting them
         self.analyze_tab.remove_requested.connect(self.remove_recording)
@@ -355,13 +362,15 @@ class MainWindow(QMainWindow):
     def _update_tabs(self) -> None:
         loaded = self.session.analysis is not None and not self._analyzing
         rendering = self.shorts_tab.mode == "rendering"
+        cutting = self.select_tab.busy()
         busy = "Locked while the reels are rendered" if rendering else ""
         unloaded = busy or ("Locked while the analysis runs" if self._analyzing else "Analyze a recording first")
         self.tabs.setTabEnabled(self.ANALYZE, not rendering, busy)
         self.tabs.setTabEnabled(self.CLIPS, loaded and not rendering, unloaded)
         self.tabs.setTabEnabled(self.SELECT, loaded and not rendering, unloaded)
-        self.tabs.setTabEnabled(self.SHORTS, loaded and (bool(self.session.picked) or rendering),
-                                unloaded if not loaded else "Select at least one clip first (3 Select)")
+        self.tabs.setTabEnabled(self.SHORTS, rendering or (not cutting and self.shorts_tab.available()),
+                                "Locked while Select makes cuts" if cutting
+                                else "Generate a cut first (Creation › 3 Select)")
         # The channel's videos need no reels; only not while reels are being written.
         self.tabs.setTabEnabled(self.UPLOAD, not rendering, busy)
 
@@ -448,7 +457,7 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(index)
 
     def _may_leave(self, _index: int) -> bool:
-        """Another page was asked for while a cut is being edited in AI Moments: ask before the page changes."""
+        """Another page was asked for while a cut is being edited in Moments: ask before the page changes."""
         if self._current != self.CLIPS or self.clips_tab.editing is None:
             return True
         self.clips_tab.leave()
@@ -461,7 +470,8 @@ class MainWindow(QMainWindow):
         self.steps[previous].leave()
         self._current = index
         if index == self.SHORTS and self.shorts_tab.mode != "rendering":
-            self.shorts_tab.prepare(self.session.analysis, self.session.clips())
+            self.shorts_tab.prepare(self._edit_focus)
+            self._edit_focus = None
         if index == self.UPLOAD:
             self.upload_tab.enter(self.shorts_tab.last_rendered(), self.shorts_tab.render_count)
 
@@ -483,6 +493,16 @@ class MainWindow(QMainWindow):
         self._go(self.CLIPS)
         if self._current == self.CLIPS:
             self.clips_tab.open_clip(index)
+
+    def _edit_reel(self, reel_id: str) -> None:
+        """Upload's "Edit": the reel opens in Edit, as it was left."""
+        self._edit_focus = reel_id
+        self._update_tabs()
+        if self._current == self.SHORTS:
+            self.shorts_tab.prepare(reel_id)
+            self._edit_focus = None
+        else:
+            self._go(self.SHORTS)
 
     def _restart(self) -> None:
         self.analyze_tab.reset()

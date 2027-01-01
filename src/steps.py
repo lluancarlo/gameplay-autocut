@@ -1,8 +1,10 @@
-"""The four Creation pages of the window: Analyze -> AI Moments -> Select -> Create.
+"""The pages of the window that make reels: Creation (Analyze -> Moments -> Select) and Edit.
 
-Analyze finds the clips; the other three share one Session (the clips, their cuts, which
-ones become reels) and unlock once a recording is analysed (see gui.MainWindow). Long work -- the analysis, the renders, the preview frame --
-runs on a Worker thread through JobRunner, so the window never freezes.
+Analyze finds the clips; Moments and Select share one Session (the clips, their cuts, the reels cut
+from them) and unlock once a recording is analysed (see gui.MainWindow). Select cuts each chosen clip
+into a reel's own folder (cuts.py); Edit works on those reels, of every recording, without the recording.
+Long work -- the analysis, the cuts, the renders -- runs on a Worker thread through JobRunner, so the
+window never freezes.
 """
 
 from __future__ import annotations
@@ -22,12 +24,12 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import games, library, pipeline, reel_elements, shorts, theme, video_io, youtube
+from . import cuts, games, library, pipeline, reel_elements, shorts, theme, video_io, youtube
 from .audio_output import default_audio_output
 from .gui import APP_NAME, Worker, default_source, same, settings_file
 from .moments import Analysis, clock, find_moments
 from .moments.audio import track_count
-from .moments.labels import ICONS, UNLABELLED
+from .moments.labels import ICONS
 from .moments.timeline import subtract
 from .reel_player import Reel, ReelPlayer
 from .reels_panel import ReelsPanel, dragged_span, game_webcam, parse_rect
@@ -64,36 +66,9 @@ def _plain(text: str) -> str:
     return " ".join("".join(c for c in text if ord(c) < 0x2600 and c not in "️‍").split())
 
 
-def _typed_title(clip, edits: dict) -> str:
-    """The Title text the user typed for this cut in Create, or ""."""
-    typed = edits.get(reel_elements.key(clip[0], clip[1]))
-    return (typed.title or "") if typed else ""
-
-
 def start_description(prefs, game: str) -> str:
     """A reel's starting description: the game's (Settings > Youtube posts), empty when it has none."""
     return prefs.post_settings(game)["description"].strip() if prefs is not None else ""
-
-
-def upload_title(clip, edits: dict) -> str:
-    """The title a reel is uploaded with: what was typed in Create, else the AI's, else its label."""
-    return _typed_title(clip, edits) or (clip[4] or {}).get("title") or clip[3]
-
-
-def fingerprints(analysis, clips, rendered: dict) -> dict[Path, dict]:
-    """What was in each rendered clip (by its file), for learning what works on the channel (learning.py)."""
-    from . import learning
-
-    menus = getattr(analysis, "menus", None)
-    found = {}
-    for start, end, _peak, label, ai in clips:
-        if (start, end) in rendered:
-            kept = sum(b - a for a, b in subtract(start, end, menus)) if menus else end - start
-            try:
-                found[rendered[(start, end)]] = learning.fingerprint(analysis, start, end, label, ai or {}, kept=kept)
-            except Exception:  # noqa: BLE001 -- a fingerprint is extra: never spoil a finished render
-                pass
-    return found
 
 
 def _elastic(label: QLabel) -> QLabel:
@@ -187,12 +162,21 @@ class Framing:
                                    opacity=0.75, blur_sigma=8.0, blur_downscale=8, crop=(0, 0, 0, 0))
 
     @staticmethod
-    def from_prefs(prefs: Prefs) -> shorts.Settings:
-        settings = shorts.Settings.load(zoom=prefs.get("framing/zoom"), offset_y=prefs.get("framing/offset_y"),
-                                        opacity=prefs.get("framing/opacity"), blur_sigma=prefs.get("framing/blur"))
-        cam = parse_rect(prefs.get("framing/cam_rect")) or game_webcam(prefs.get("app/game"))
+    def from_prefs(prefs: Prefs, game: str | None = None) -> shorts.Settings:
+        """The framing in the prefs; the webcam default is `game`'s (else the game picked in Analyze)."""
+        return Framing.from_values(cuts.framing_of(prefs), game or prefs.get("app/game"))
+
+    @staticmethod
+    def from_values(values: dict, game: str | None) -> shorts.Settings:
+        """A framing as a reel keeps it (cuts.FRAMING_KEYS)."""
+        defaults = Framing.defaults()
+        settings = shorts.Settings.load(zoom=values.get("zoom", defaults.zoom),
+                                        offset_y=values.get("offset_y", defaults.offset_y),
+                                        opacity=values.get("opacity", defaults.opacity),
+                                        blur_sigma=values.get("blur", defaults.blur_sigma))
+        cam = parse_rect(values.get("cam_rect") or "") or game_webcam(game)
         try:
-            return dataclasses.replace(settings, cam_rect=cam, game_rect=parse_rect(prefs.get("framing/game_rect")))
+            return dataclasses.replace(settings, cam_rect=cam, game_rect=parse_rect(values.get("game_rect") or ""))
         except TypeError:        # Settings without the webcam fields yet
             return settings
 
@@ -285,27 +269,32 @@ class Step(QWidget):
         pass
 
 
-# --------------------------------------------------------------------------- the clips, shared by AI Moments, Select and Create
+# --------------------------------------------------------------------------- the clips, shared by Moments, Select and Create
 
 
 class Session(QObject):
-    """One analysed recording: its moments, their cuts (edited in AI Moments) and which ones become reels
-    (checked in Select). AI Moments, Select and Create all read and change this one object."""
+    """One analysed recording: its moments, their cuts (edited in Moments) and the reels cut from them
+    (made in Select, cuts.py). Moments, Select and Edit all read this one object.
+
+    `picked` is the moments that have a reel with its cut made: they are yellow everywhere."""
 
     loaded = Signal()           # a new analysis
     cut_changed = Signal(int)   # a moment's [start, end) changed
-    picks_changed = Signal()    # the set of moments selected for reels changed
+    picks_changed = Signal()    # the reels cut from the moments changed (made, cut again, removed)
 
     def __init__(self) -> None:
         super().__init__()
         self.analysis: Analysis | None = None
         self.ranges: list[tuple[float, float]] = []
         self.picked: set[int] = set()
+        self.reels: dict[int, cuts.ReelCut] = {}      # moment -> its reel (with or without its cut)
+        self.uploaded: set[str] = set()               # ids of the reels already on YouTube
+        self.legacy: set[int] = set()                 # checked in Select by an older build, never cut
 
     def load(self, analysis: Analysis) -> None:
         self.analysis = analysis
         self.ranges = [(m.start, m.end) for m in analysis.moments]
-        self.picked = set()
+        self.legacy = set()
         saved = library.load_clips(analysis.path)
         for index, moment in enumerate(analysis.moments):
             kept = saved.get(f"{moment.peak:.1f}")
@@ -313,23 +302,58 @@ class Session(QObject):
                 try:
                     self.ranges[index] = (float(kept["start"]), float(kept["end"]))
                     if kept.get("picked"):
-                        self.picked.add(index)
+                        self.legacy.add(index)
                 except (KeyError, TypeError, ValueError):
                     pass
+        try:                                   # reels an older build rendered straight into reels/
+            cuts.adopt(analysis.path, analysis, self.ranges, youtube.VideoList.load())
+        except Exception:  # noqa: BLE001 -- moving them is a convenience: the reels stay where they were
+            pass
+        self.refresh_reels(announce=False)
+        self.legacy -= set(self.reels)
         self.loaded.emit()
-        if self.picked:
+        self.picks_changed.emit()
+
+    def refresh_reels(self, announce: bool = True) -> None:
+        """Read the recording's reels again from their folders."""
+        self.reels, self.uploaded = {}, set()
+        if self.analysis is None:
+            return
+        by_moment = {f"{m.peak:.1f}": i for i, m in enumerate(self.analysis.moments)}
+        videos = youtube.VideoList.load()
+        sent = {videos.file(s).resolve() for s in videos.shorts if s.uploaded and videos.file(s) is not None}
+        for reel in cuts.of_recording(library.folder(self.analysis.path)):
+            index = by_moment.get(reel.moment)
+            if index is not None and index not in self.reels:
+                self.reels[index] = reel
+                if reel.final_file.resolve() in sent:
+                    self.uploaded.add(reel.id)
+        self.picked = {i for i, reel in self.reels.items() if reel.has_cut()}
+        if announce:
             self.picks_changed.emit()
 
+    def status(self, index: int) -> str:
+        """"" (no cut), "cut", "changed" (its cut was moved in Moments after it was made), "uploaded",
+        "pending" (an older build's reel, its cut not made yet)."""
+        reel = self.reels.get(index)
+        if reel is None:
+            return ""
+        if reel.id in self.uploaded:
+            return "uploaded"
+        if reel.has_cut():
+            return "cut" if reel.same_cut(*self.ranges[index]) else "changed"
+        return "pending" if reel.pending else ""
+
     def _keep(self) -> None:
-        """Write the changed cuts and the selection; moments not in this analysis keep theirs."""
+        """Write the changed cuts; moments not in this analysis keep theirs."""
         if self.analysis is None:
             return
         saved = library.load_clips(self.analysis.path)
         for index, moment in enumerate(self.analysis.moments):
             key = f"{moment.peak:.1f}"
             start, end = self.ranges[index]
-            if index in self.picked or (start, end) != (moment.start, moment.end):
-                saved[key] = {"start": start, "end": end, "picked": index in self.picked}
+            if index in self.legacy or (start, end) != (moment.start, moment.end):
+                saved[key] = {"start": start, "end": end, "picked": index in self.legacy}
             else:
                 saved.pop(key, None)
         library.save_clips(self.analysis.path, saved)
@@ -340,23 +364,10 @@ class Session(QObject):
             self._keep()
             self.cut_changed.emit(index)
 
-    def set_picked(self, indices, on: bool) -> None:
-        before = set(self.picked)
-        self.picked = (self.picked | set(indices)) if on else (self.picked - set(indices))
-        if self.picked != before:
-            self._keep()
-            self.picks_changed.emit()
-
     def kept(self, start: float, end: float) -> float:
         """Seconds of the short: the cut minus the menus inside it."""
         menus = self.analysis.menus if self.analysis is not None else []
         return sum(b - a for a, b in subtract(start, end, menus)) if menus else end - start
-
-    def clips(self) -> list[tuple[float, float, float, str, dict]]:
-        """The selected moments in recording order, as Create renders them."""
-        moments = self.analysis.moments if self.analysis is not None else []
-        return [(*self.ranges[i], moments[i].peak, moments[i].label, moments[i].ai or {})
-                for i in sorted(self.picked, key=lambda i: self.ranges[i][0])]
 
     def title(self, index: int) -> str:
         moment = self.analysis.moments[index]
@@ -734,7 +745,7 @@ class AnalyzeTab(Step):
         self._running(False)
         if not analysis.moments:
             self.status.setText(f"No clips with AI score ≥ {self.min_ai.value():g}.")
-            self.status.setToolTip("Nothing stood out in this recording. AI Moments, Select and Create still show the previous one."
+            self.status.setToolTip("Nothing stood out in this recording. Moments, Select and Create still show the previous one."
                                    if self.window() is not None else "")
             return
         self.status.setText(f"Done: {len(analysis.moments)} clips.")
@@ -781,7 +792,7 @@ PICKED_BG = QColor(241, 194, 27, 90)   # selected for a reel: a yellow wash, in 
 
 
 class ClipsTab(Step):
-    """AI Moments: watch the clips and fix their cuts.
+    """Moments: watch the clips and fix their cuts.
 
     A selected clip loops (skipping the menus cut from it). Right-click it on the timeline or in the
     list, "Edit cut": the edit row unlocks -- Start/End ±0.5 s, "here" at the playhead, or drag its
@@ -801,7 +812,7 @@ class ClipsTab(Step):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        header = theme.page_header("AI Moments")
+        header = theme.page_header("Moments")
         self.summary = _elastic(header.subtitle_label)      # filled when a recording is loaded
         self.summary.setWordWrap(False)
         self.summary.setVisible(True)
@@ -854,7 +865,7 @@ class ClipsTab(Step):
         frame_back = QPushButton("◀|")
         frame_back.setToolTip("One frame back (,)")
         frame_back.clicked.connect(lambda: self._frame(-1))
-        self.play_button = QPushButton("▶")
+        self.play_button = QPushButton("▶  Play")
         self.play_button.setToolTip("Play / pause (Space or K)")
         frame_next = QPushButton("|▶")
         frame_next.setToolTip("One frame forward (.)")
@@ -1433,23 +1444,39 @@ class _Sortable(QTableWidgetItem):
 
 
 class SelectTab(Step):
-    """Select: every clip in a table; check the ones that become reels. Click a row to preview it,
-    double-click to open it in AI Moments."""
+    """Select: every clip in a table, with the state of its reel's cut. Generate the cuts of the checked
+    clips (they become reels, edited in Edit), cut them again after a change in Moments, or remove them.
+    Click a row to preview it, double-click to open it in Moments."""
 
     open_clip = Signal(int)
+    files_changing = Signal()    # reels' cut files are about to be written or deleted: let go of them
+    cuts_made = Signal()         # cuts were made, cut again or removed
+    running = Signal(bool)       # cuts are being made (Edit waits)
 
-    COLUMNS = ("", "", "Score", "AI", "Title", "Description", "Reason", "Type", "Detected", "Start", "Length",
-               "Menu")
-    TIPS = ("Make a reel of this clip", "", "Final ranking score, 0-100 (detectors + AI)", "The AI review, 0-10",
-            "", "", "Why the AI scored it so", "", "What the detectors heard and saw", "",
-            "Length of the reel (menus cut out)", "Seconds of menu cut out of it")
-    CHECK, THUMB_COL, SCORE, AI, TITLE, DESCRIPTION, REASON, TYPE, DETECTED, START, LENGTH, MENU = range(12)
+    COLUMNS = ("", "", "Status", "Score", "AI", "Detected", "Start", "Length", "Menu")
+    TIPS = ("Check clips to generate or remove their cut", "", "Whether the clip has its reel's cut",
+            "Final ranking score, 0-100 (detectors + AI)", "The AI review, 0-10", "What the detectors heard and saw",
+            "", "Length of the reel (menus cut out)", "Seconds of menu cut out of it")
+    CHECK, THUMB_COL, STATUS, SCORE, AI, DETECTED, START, LENGTH, MENU = range(9)
+    STATUS_TEXT = {"": "", "cut": "✂ Cut", "changed": "Changed", "uploaded": "✓ Uploaded",
+                   "pending": "Cut pending", "making": "Generating…", "queued": "Waiting…"}
+    STATUS_TIPS = {"cut": "Its reel is ready to edit in Edit",
+                   "changed": "Its cut was changed in Moments after it was made: Regenerate cut",
+                   "uploaded": "Its reel is on YouTube: its cut can no longer change",
+                   "pending": "A reel made by an older version: generate its cut to edit it again"}
+    CHANGED_BG = QColor(255, 131, 43, 90)
 
     def __init__(self, prefs: Prefs, session: Session) -> None:
         super().__init__()
         self.prefs = prefs
         self.session = session
         self.previewing: int | None = None
+        self.checked: set[int] = set()
+        self._queue: list[int] = []           # moments whose cut the running job makes, in order
+        self._making: int | None = None
+        self.runner = JobRunner(self)
+        self.runner.message.connect(self._job_message)
+        self.runner.progress.connect(self._job_progress)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(theme.page_header("Select"))
@@ -1460,29 +1487,47 @@ class SelectTab(Step):
         self.min_score.setRange(0.0, 10.0)
         self.min_score.setSingleStep(0.5)
         self.min_score.setDecimals(1)
-        self.min_score.setToolTip("Show only clips the AI scored at least this (checked clips always show). "
+        self.min_score.setToolTip("Show only clips the AI scored at least this (clips with a cut always show). "
                                   "What the analysis keeps is set in Settings.")
         self.min_score.valueChanged.connect(self._filter)
         top.addWidget(self.min_score)
-        top.addWidget(QLabel("Type"))
-        self.type_combo = QComboBox()
-        self.type_combo.setMinimumWidth(150)
-        self.type_combo.setToolTip("Show one kind of clip only")
-        self.type_combo.currentIndexChanged.connect(lambda _i: self._filter())
-        top.addWidget(self.type_combo)
         top.addStretch(1)
         check_shown = QPushButton("Check shown")
-        check_shown.clicked.connect(lambda: self._check_shown(True))
+        check_shown.clicked.connect(self._check_shown)
         uncheck = QPushButton("Uncheck all")
-        uncheck.clicked.connect(lambda: self.session.set_picked(range(len(self.session.ranges)), False))
+        uncheck.clicked.connect(lambda: self._set_checked(set()))
         top.addWidget(check_shown)
         top.addWidget(uncheck)
         self.count_label = QLabel()
-        self.count_label.setMinimumWidth(90)
+        self.count_label.setMinimumWidth(110)
         top.addWidget(self.count_label)
         layout.addLayout(top)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        # The preview on top, the table under it (drag the line between them to resize).
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        side = theme.Card()
+        side_row = QHBoxLayout()
+        side.body.addLayout(side_row)
+        self.video = QVideoWidget()
+        self.video.setMinimumSize(280, 158)
+        side_row.addWidget(self.video, 3)
+        info = QVBoxLayout()
+        self.preview_label = _elastic(QLabel())
+        self.preview_label.setWordWrap(True)
+        info.addWidget(self.preview_label)
+        info.addStretch(1)
+        self.play_button = QPushButton("▶  Play")
+        self.play_button.setToolTip("Play / pause the clip (it loops, menus skipped)")
+        self.play_button.setEnabled(False)
+        self.play_button.clicked.connect(self._toggle_play)
+        info.addWidget(self.play_button)
+        open_button = QPushButton("Open in Moments")
+        open_button.setToolTip("Watch it on the timeline and edit its cut (or double-click the row)")
+        open_button.clicked.connect(lambda: self._open_row(self.table.currentRow()))
+        info.addWidget(open_button)
+        side_row.addLayout(info, 2)
+        splitter.addWidget(side)
+
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         for column, tip in enumerate(self.TIPS):
@@ -1492,7 +1537,7 @@ class SelectTab(Step):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setIconSize(LIST_THUMB)
-        # No highlight painted under the current row: it would turn a selected clip's yellow into violet
+        # No highlight painted under the current row: it would hide a cut clip's colour
         # (KeepBackground draws the current row itself).
         self.table.setStyleSheet(CHECKBOX_STYLE + "QTableView { selection-background-color: transparent; }")
         self.table.setItemDelegate(KeepBackground(self.table))
@@ -1500,36 +1545,47 @@ class SelectTab(Step):
         self.table.verticalHeader().setDefaultSectionSize(LIST_THUMB.height() + 8)
         self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
         header = self.table.horizontalHeader()
         for column in range(len(self.COLUMNS)):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        for column in (self.TITLE, self.DESCRIPTION, self.REASON, self.DETECTED):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
-        # Long texts get a narrow column; hover a cell (or widen the column) for the whole of it.
-        header.resizeSection(self.TITLE, 160)
-        header.resizeSection(self.DESCRIPTION, 150)
-        header.resizeSection(self.REASON, 130)
-        header.resizeSection(self.DETECTED, 130)
+        header.setSectionResizeMode(self.DETECTED, QHeaderView.ResizeMode.Stretch)
         self.table.itemChanged.connect(self._item_changed)
         self.table.currentCellChanged.connect(lambda row, _c, _pr, _pc: self._preview_row(row))
         self.table.cellDoubleClicked.connect(lambda row, _c: self._open_row(row))
         splitter.addWidget(self.table)
-
-        side = theme.Card()
-        side_layout = side.body
-        self.video = QVideoWidget()
-        self.video.setMinimumSize(280, 158)
-        side_layout.addWidget(self.video, 1)
-        self.preview_label = _elastic(QLabel())
-        self.preview_label.setWordWrap(True)
-        side_layout.addWidget(self.preview_label)
-        open_button = QPushButton("Open in AI Moments")
-        open_button.setToolTip("Watch it on the timeline and edit its cut (or double-click the row)")
-        open_button.clicked.connect(lambda: self._open_row(self.table.currentRow()))
-        side_layout.addWidget(open_button)
-        splitter.addWidget(side)
-        splitter.setSizes([960, 300])
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([300, 600])
         layout.addWidget(splitter, 1)
+
+        actions = theme.Card()
+        actions.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.job_bar = QProgressBar()
+        self.job_bar.setMinimumHeight(18)
+        self.job_bar.hide()
+        actions.body.addWidget(self.job_bar)
+        row = QHBoxLayout()
+        self.job_label = _elastic(QLabel())
+        row.addWidget(self.job_label, 1)
+        self.remove_button = QPushButton("Remove cut")
+        self.remove_button.setMinimumHeight(34)
+        self.remove_button.setToolTip("Delete the cut of the checked clips (their reel's edits are kept)")
+        self.remove_button.clicked.connect(lambda: self.remove(sorted(self.checked)))
+        row.addWidget(self.remove_button)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setMinimumHeight(34)
+        self.cancel_button.clicked.connect(self.runner.stop)
+        self.cancel_button.hide()
+        row.addWidget(self.cancel_button)
+        self.generate_button = _primary("Generate cut")
+        self.generate_button.setToolTip("Cut the checked clips out of the recording: each becomes a reel, "
+                                        "ready to edit in Edit. A changed cut is made again.")
+        self.generate_button.clicked.connect(lambda: self.generate(sorted(self.checked)))
+        row.addWidget(self.generate_button)
+        actions.body.addLayout(row)
+        layout.addWidget(actions)
 
         self.player = QMediaPlayer(self)
         self.audio = default_audio_output(self)
@@ -1538,10 +1594,11 @@ class SelectTab(Step):
         self.loop_timer = QTimer(self)
         self.loop_timer.setInterval(60)
         self.loop_timer.timeout.connect(self._loop)
+        self.player.playbackStateChanged.connect(self._show_play_state)
 
         session.loaded.connect(self._load)
         session.cut_changed.connect(self._cut_changed)
-        session.picks_changed.connect(self._picks_changed)
+        session.picks_changed.connect(self._show_states)
 
     # -- building the table ---------------------------------------------------------------------
 
@@ -1559,8 +1616,11 @@ class SelectTab(Step):
         analysis = self.session.analysis
         self.player.stop()
         self.previewing = None
+        # what an older build had checked, and its reels moved in without a cut: one click cuts them
+        self.checked = set(self.session.legacy) | {i for i in self.session.reels if self.session.status(i) == "pending"}
         self.player.setSource(QUrl.fromLocalFile(str(analysis.path)))
         self.preview_label.setText("")
+        self.play_button.setEnabled(False)
         self.table.blockSignals(True)
         header = self.table.horizontalHeader()
         sort = ((header.sortIndicatorSection(), header.sortIndicatorOrder()) if self.table.rowCount()
@@ -1576,37 +1636,30 @@ class SelectTab(Step):
             check.setData(Qt.ItemDataRole.UserRole, row)
             thumb = _Sortable("", moment.peak)
             thumb.setIcon(QIcon(QPixmap(str(analysis.cache / "thumbs" / f"{int(moment.peak)}.jpg"))))
-            label = moment.label + (f" · {moment.label2}" if moment.label2 else "")
+            title = ai.get("title") or moment.label
+            thumb.setToolTip(title + (f'\n📌 You said "clipar agora" at {clock(moment.marked)}'
+                                      if moment.marked is not None else ""))
             cells = {
-                self.CHECK: check, self.THUMB_COL: thumb,
+                self.CHECK: check, self.THUMB_COL: thumb, self.STATUS: _Sortable("", 0),
                 self.SCORE: _Sortable(str(moment.score), moment.score),
                 self.AI: _Sortable(str(ai["score"]) if ai.get("score") is not None else "–",
                                    ai.get("score") if ai.get("score") is not None else -1),
-                self.TITLE: _Sortable(ai.get("title") or "", ai.get("title") or ""),
-                self.DESCRIPTION: _Sortable(ai.get("description") or "", ai.get("description") or ""),
-                self.REASON: _Sortable(ai.get("why") or "", ai.get("why") or ""),
-                self.TYPE: _Sortable(f"{ICONS.get(moment.label, '')} {label}", label),
                 self.DETECTED: _Sortable(moment.explanation or ", ".join(moment.reasons), moment.explanation),
             }
-            if moment.marked is not None:
-                cells[self.TITLE].setText("📌 " + cells[self.TITLE].text())
-                cells[self.TITLE].setToolTip(f'You said "clipar agora" at {clock(moment.marked)}')
             for column, cell in cells.items():
-                if column not in (self.CHECK,):
+                if column != self.CHECK:
                     cell.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-                if column in (self.TITLE, self.DESCRIPTION, self.REASON, self.DETECTED) and cell.text():
-                    cell.setToolTip(cell.toolTip() or cell.text())
+                if column == self.DETECTED and cell.text():
+                    cell.setToolTip(cell.text())
                 self.table.setItem(row, column, cell)
             self._fill_cut(row, row)
         self.table.setSortingEnabled(True)
         self.table.sortItems(*sort)
         self.table.blockSignals(False)
-        self._fill_types()
         self.min_score.blockSignals(True)
         self.min_score.setValue(analysis.min_ai if analysis.min_ai is not None else 0.0)
         self.min_score.blockSignals(False)
-        self._filter()
-        self._picks_changed()
+        self._show_states()
 
     def _fill_cut(self, row: int, index: int) -> None:
         start, end = self.session.ranges[index]
@@ -1618,66 +1671,105 @@ class SelectTab(Step):
             cell.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
             self.table.setItem(row, column, cell)
 
-    def _fill_types(self) -> None:
-        counts: dict[str, int] = {}
-        for moment in self.session.analysis.moments:
-            counts[moment.label] = counts.get(moment.label, 0) + 1
-        self.type_combo.blockSignals(True)
-        self.type_combo.clear()
-        self.type_combo.addItem(f"All ({len(self.session.analysis.moments)})", None)
-        for label in sorted(counts, key=lambda k: (k == UNLABELLED, -counts[k])):
-            self.type_combo.addItem(f"{ICONS.get(label, '')} {label} ({counts[label]})", label)
-        self.type_combo.blockSignals(False)
+    # -- states, checks, filter -----------------------------------------------------------------
 
-    # -- filters, checks, highlight -------------------------------------------------------------
+    def state(self, index: int) -> str:
+        if index == self._making:
+            return "making"
+        if index in self._queue:
+            return "queued"
+        return self.session.status(index)
 
     def _shown(self, index: int) -> bool:
         moment = self.session.analysis.moments[index]
-        kind = self.type_combo.currentData()
         ai = (moment.ai or {}).get("score")
-        good = moment.marked is not None or (float(ai) >= self.min_score.value() if ai is not None
+        return moment.marked is not None or (float(ai) >= self.min_score.value() if ai is not None
                                              else self.session.analysis.min_ai is None)
-        return good and (kind is None or moment.label == kind)
 
     def _filter(self, *_ignored) -> None:
         if self.session.analysis is None:
             return
         for row in range(self.table.rowCount()):
             index = self._index_of(row)
-            # A checked clip never hides: it is going to be a reel.
-            self.table.setRowHidden(row, not (self._shown(index) or index in self.session.picked))
+            # A clip with a cut never hides: it is a reel.
+            self.table.setRowHidden(row, not (self._shown(index) or self.state(index) or index in self.checked))
         row = self._row_of(self.previewing) if self.previewing is not None else None
         if row is not None and not self.table.isRowHidden(row):   # hiding rows drops the selection
             self.table.blockSignals(True)
             self.table.selectRow(row)
             self.table.blockSignals(False)
 
-    def _check_shown(self, on: bool) -> None:
+    def _check_shown(self) -> None:
         if self.session.analysis is not None:
-            shown = [i for i in range(len(self.session.ranges)) if self._shown(i)]
-            self.session.set_picked(shown, on)
+            self._set_checked(self.checked | {i for i in range(len(self.session.ranges)) if self._shown(i)})
+
+    def _set_checked(self, indices: set[int]) -> None:
+        self.checked = set(indices)
+        self._show_states()
 
     def _item_changed(self, item: QTableWidgetItem) -> None:
         if item.column() == self.CHECK:
-            self.session.set_picked([item.data(Qt.ItemDataRole.UserRole)],
-                                    item.checkState() == Qt.CheckState.Checked)
+            index = item.data(Qt.ItemDataRole.UserRole)
+            if item.checkState() == Qt.CheckState.Checked:
+                self.checked.add(index)
+            else:
+                self.checked.discard(index)
+            self._show_buttons()
 
-    def _picks_changed(self) -> None:
+    def _show_states(self) -> None:
+        """Every row's check, colour and status, then the buttons."""
+        if self.session.analysis is None:
+            return
         self.table.blockSignals(True)
+        sorting = self.table.isSortingEnabled()
+        self.table.setSortingEnabled(False)
         for row in range(self.table.rowCount()):
             index = self._index_of(row)
-            on = index in self.session.picked
+            state = self.state(index)
             check = self.table.item(row, self.CHECK)
-            check.key = 1 if on else 0          # sorting by this column groups the selected clips
-            check.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+            check.key = 1 if index in self.checked else 0
+            check.setCheckState(Qt.CheckState.Checked if index in self.checked else Qt.CheckState.Unchecked)
+            status = self.table.item(row, self.STATUS)
+            status.setText(self.STATUS_TEXT.get(state, ""))
+            status.key = ("", "pending", "queued", "making", "changed", "cut", "uploaded").index(state)
+            status.setToolTip(self.STATUS_TIPS.get(state, ""))
+            color = (self.CHANGED_BG if state == "changed" else PICKED_BG if state in ("cut", "uploaded")
+                     else QColor(0, 0, 0, 0))
             for column in range(self.table.columnCount()):
                 cell = self.table.item(row, column)
                 if cell is not None:
-                    cell.setBackground(PICKED_BG if on else QColor(0, 0, 0, 0))
+                    cell.setBackground(color)
+            self._status_button(row, index, state)
+        self.table.setSortingEnabled(sorting)
         self.table.blockSignals(False)
-        count = len(self.session.picked)
-        self.count_label.setText(f"{count} selected" if count else "none selected")
+        self._show_buttons()
         self._filter()
+
+    def _status_button(self, row: int, index: int, state: str) -> None:
+        """A "Regenerate cut" button in the Status cell of a clip whose cut changed."""
+        if state != "changed" or self.runner.busy():
+            if self.table.cellWidget(row, self.STATUS) is not None:
+                self.table.removeCellWidget(row, self.STATUS)
+            return
+        button = QPushButton("Regenerate cut")
+        button.setToolTip("Its cut was changed in Moments: make it again (the reel's edits are kept)")
+        button.clicked.connect(lambda _on=False, i=index: self.generate([i]))
+        self.table.setCellWidget(row, self.STATUS, button)
+
+    def _show_buttons(self) -> None:
+        busy = self.runner.busy()
+        states = [self.state(i) for i in self.checked]
+        to_make = sum(1 for s in states if s in ("", "changed", "pending"))
+        to_remove = sum(1 for s in states if s in ("cut", "changed"))
+        self.generate_button.setText(f"Generate cut ({to_make})" if to_make else "Generate cut")
+        self.generate_button.setEnabled(bool(to_make) and not busy)
+        self.remove_button.setText(f"Remove cut ({to_remove})" if to_remove else "Remove cut")
+        self.remove_button.setEnabled(bool(to_remove) and not busy)
+        self.generate_button.setVisible(not busy)
+        self.remove_button.setVisible(not busy)
+        self.cancel_button.setVisible(busy)
+        cut = sum(1 for i in range(len(self.session.ranges)) if self.session.status(i) in ("cut", "changed", "uploaded"))
+        self.count_label.setText(f"{len(self.checked)} checked · {cut} cut")
 
     def _cut_changed(self, index: int) -> None:
         row = self._row_of(index)
@@ -1689,7 +1781,144 @@ class SelectTab(Step):
         self._fill_cut(row, index)
         self.table.setSortingEnabled(sorting)
         self.table.blockSignals(False)
-        self._picks_changed()
+        self._show_states()
+
+    def _menu(self, pos) -> None:
+        """Right-click: generate, regenerate or remove the cut of the clip under the pointer, or of all
+        the checked clips when it is one of them."""
+        row = self.table.rowAt(pos.y())
+        index = self._index_of(row)
+        if index is None or self.session.analysis is None:
+            return
+        indices = sorted(self.checked) if index in self.checked and len(self.checked) > 1 else [index]
+        states = [self.state(i) for i in indices]
+        busy = self.runner.busy()
+        many = f" ({len(indices)})" if len(indices) > 1 else ""
+        menu = QMenu(self)
+        if any(s == "changed" for s in states):
+            menu.addAction("Regenerate cut" + many, lambda: self.generate(indices)).setEnabled(not busy)
+        if any(s in ("", "pending") for s in states):
+            menu.addAction("Generate cut" + many, lambda: self.generate(indices)).setEnabled(not busy)
+        if any(s in ("cut", "changed") for s in states):
+            menu.addAction("Remove cut" + many, lambda: self.remove(indices)).setEnabled(not busy)
+        if all(s == "uploaded" for s in states):
+            menu.addAction("Already on YouTube: its cut cannot change").setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("Open in Moments", lambda: self._open_row(row))
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    # -- making and removing cuts ---------------------------------------------------------------
+
+    def generate(self, indices: list[int]) -> None:
+        """Make the cut of each of `indices` that has none, or whose cut changed, in the background."""
+        analysis = self.session.analysis
+        if analysis is None or self.runner.busy():
+            return
+        wanted = [i for i in indices if self.state(i) in ("", "changed", "pending")]
+        if not wanted:
+            return
+        if not Path(analysis.path).is_file():
+            QMessageBox.warning(self, APP_NAME, f"The recording is not there any more, so it cannot be cut:\n"
+                                                f"{analysis.path}")
+            return
+        from . import learning
+
+        old_edits = reel_elements.load_edits(analysis.path)
+        jobs = []
+        for i in wanted:
+            start, end = self.session.ranges[i]
+            moment = analysis.moments[i]
+            try:
+                fingerprint = learning.fingerprint(analysis, start, end, moment.label, moment.ai or {},
+                                                   kept=self.session.kept(start, end))
+            except Exception:  # noqa: BLE001 -- what learning keeps is extra
+                fingerprint = {}
+            reel = self.session.reels.get(i)
+            if reel is None:
+                reel = cuts.new(analysis.path, analysis, i, start, end, fingerprint=fingerprint, old_edits=old_edits)
+            else:
+                cuts.refresh(reel, analysis, start, end)
+                reel.fingerprint = fingerprint or reel.fingerprint
+            jobs.append((i, reel))
+        source = Path(analysis.path)
+        cancel = video_io.Canceller()
+        self.files_changing.emit()
+        self._queue = [i for i, _r in jobs]
+        self.job_bar.setRange(0, 1000)
+        self.job_bar.setValue(0)
+        self.job_bar.show()
+
+        def job(log, progress):
+            made = []
+            for n, (i, reel) in enumerate(jobs):
+                cancel.check()
+                log(f"@{i}")
+                cuts.make(reel, source, cancel, lambda done, total, n=n: progress(
+                    int(1000 * (n + (done / total if total else 0)) / len(jobs)), 1000))
+                made.append(i)
+            return made
+
+        self.runner.start(job, cancel, self._job_done, self._job_failed, self._job_cancelled)
+        self.running.emit(True)
+        self.job_label.setText(f"Cutting {len(jobs)} clip{'s' if len(jobs) != 1 else ''}…")
+        self._show_states()
+
+    def _job_message(self, line: str) -> None:
+        if line.startswith("@"):
+            self._making = int(line[1:])
+            if self._making in self._queue:
+                self._queue.remove(self._making)
+            self._show_states()
+
+    def _job_progress(self, done: int, total: int) -> None:
+        if total > 0:
+            self.job_bar.setRange(0, total)
+            self.job_bar.setValue(done)
+
+    def _job_ended(self, text: str) -> None:
+        self._queue, self._making = [], None
+        self.job_bar.hide()
+        self.job_label.setText(text)
+        self.session.refresh_reels()
+        self.running.emit(False)
+        self.cuts_made.emit()
+
+    def _job_done(self, made: list[int]) -> None:
+        self.checked -= set(made)
+        self._job_ended(f"✅ {len(made)} cut{'s' if len(made) != 1 else ''} ready: edit {'them' if len(made) != 1 else 'it'} in Edit")
+
+    def _job_failed(self, error: str) -> None:
+        self._job_ended("Failed.")
+        QMessageBox.critical(self, APP_NAME, f"The cut could not be made:\n{error}")
+
+    def _job_cancelled(self) -> None:
+        self._job_ended("Cancelled. The cuts finished before it are kept.")
+
+    def remove(self, indices: list[int]) -> None:
+        targets = [(i, self.session.reels[i]) for i in indices
+                   if self.state(i) in ("cut", "changed") and i in self.session.reels]
+        if not targets or self.runner.busy():
+            return
+        many = len(targets) > 1
+        answer = QMessageBox.question(
+            self, APP_NAME, f"Remove the cut of {len(targets)} clip{'s' if many else ''}?\n\n"
+            f"The reel{'s' if many else ''} can be cut again later, with {'their' if many else 'its'} edits "
+            "as they are. A reel already generated stays in Upload.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.files_changing.emit()
+        failed = []
+        for i, reel in targets:
+            try:
+                cuts.remove_cut(reel)
+            except OSError:
+                failed.append(reel.id)
+            self.checked.discard(i)
+        self.session.refresh_reels()
+        self.cuts_made.emit()
+        self.job_label.setText(f"⚠ Could not delete {len(failed)} (in use?)" if failed else
+                               f"Removed {len(targets)} cut{'s' if many else ''}.")
 
     # -- preview --------------------------------------------------------------------------------
 
@@ -1703,6 +1932,21 @@ class SelectTab(Step):
         self.player.setPosition(int(start * 1000))
         self.player.play()
         self.loop_timer.start()
+        self.play_button.setEnabled(True)
+
+    def _toggle_play(self) -> None:
+        if self.previewing is None:
+            return
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+            self.loop_timer.stop()
+        else:
+            self.player.play()
+            self.loop_timer.start()
+
+    def _show_play_state(self, *_a) -> None:
+        playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        self.play_button.setText("❚❚  Pause" if playing else "▶  Play")
 
     def _loop(self) -> None:
         if self.previewing is None or self.session.analysis is None:
@@ -1721,16 +1965,23 @@ class SelectTab(Step):
         self.loop_timer.stop()
         self.player.pause()
 
+    def busy(self) -> bool:
+        return self.runner.busy()
+
     def stop_for_close(self) -> None:
+        self.runner.stop_for_close()
         self.loop_timer.stop()
         self.player.stop()
+
 
 
 # --------------------------------------------------------------------------- 4. make shorts
 
 
 class ShortsStep(Step):
-    """Create: watch each reel as it will come out, set framing and options, render; then watch the files."""
+    """Edit: every reel with its cut made (Select), of every recording, grouped by recording. Watch each
+    as it will come out, set its framing and elements (kept in its own folder, cuts.py), render; then
+    watch the files. Reels already on YouTube are not listed: they can no longer change."""
 
     restart = Signal()
     mode_changed = Signal(str)   # "ready" | "rendering" | "done"
@@ -1740,14 +1991,11 @@ class ShortsStep(Step):
         super().__init__()
         self.prefs = prefs
         self.mode = "ready"
-        self.analysis: Analysis | None = None
-        self.clips: list[tuple[float, float, float, str, dict]] = []
-        self.rendered: dict[tuple[float, float], Path] = {}   # a cut -> its reel, rendered in this session
-        self.fps = 30.0
+        self.reels: list[cuts.ReelCut] = []
         self._drag_span: tuple[float, float] | None = None       # the teaser when the bar drag began
-        self._rendering: list[int] = []                         # rows the running render makes
+        self._rendering: list[cuts.ReelCut] = []                # what the running render makes
         self._every = False                                    # it was started by "Generate"
-        self._finished: tuple | None = None                    # what the last finished render was made of and wrote
+        self._last: Path | None = None                         # the reel rendered last (Upload opens on it)
         self.render_count = 0                                   # renders finished in this session (Upload shows the latest)
         self.render_runner = JobRunner(self)
         self.render_runner.message.connect(self._message)
@@ -1763,8 +2011,7 @@ class ShortsStep(Step):
         view_row = QHBoxLayout()
         view_row.addStretch(1)
         self.preview_button = QPushButton("Preview")
-        self.preview_button.setToolTip("The reel as it will be rendered, from the recording, with the framing, "
-                                       "teaser and menu jumps of now")
+        self.preview_button.setToolTip("The reel as it will be rendered, with the framing, teaser and menu jumps of now")
         self.file_button = QPushButton("Rendered reel")
         self.file_button.setToolTip("The MP4 that was rendered, as it is")
         for button in (self.preview_button, self.file_button):
@@ -1779,7 +2026,7 @@ class ShortsStep(Step):
         layout.addLayout(left, 2)
 
         right = QVBoxLayout()
-        header = theme.page_header("Create")
+        header = theme.page_header("Edit")
         self.summary = _elastic(header.subtitle_label)      # filled by prepare()
         self.summary.setVisible(True)
         right.addWidget(header)
@@ -1817,6 +2064,7 @@ class ShortsStep(Step):
         buttons.addStretch(1)
         self.open_button = QPushButton("Open folder")
         self.open_button.setMinimumHeight(34)
+        self.open_button.setToolTip("The folder of the reel picked in the list: its cut, preview and finished reel")
         self.open_button.clicked.connect(self._open_dest)
         buttons.addWidget(self.open_button)
         self.new_button = QPushButton("New video")
@@ -1829,90 +2077,99 @@ class ShortsStep(Step):
         self.cancel_button.clicked.connect(self._cancel)
         buttons.addWidget(self.cancel_button)
         self.one_button = QPushButton("Render this reel")
-        self.one_button.setToolTip("Render only the reel picked in the list, with the settings of now")
+        self.one_button.setToolTip("Render only the reel picked in the list, as it is set up now")
         self.one_button.setMinimumHeight(34)
-        self.one_button.clicked.connect(lambda: self._generate([self.clip_list.currentRow()]))
+        self.one_button.clicked.connect(lambda: self._generate([self._reel(self.clip_list.currentRow())]))
         buttons.addWidget(self.one_button)
         self.go_button = _primary("Generate")
         self.go_button.setMinimumWidth(140)         # four buttons share this row once the reels are made
-        self.go_button.setToolTip("Render the selected clips as 1080×1920 reels")
-        self.go_button.clicked.connect(lambda: self._generate(list(range(len(self.clips))), every=True))
+        self.go_button.setToolTip("Render every reel not rendered yet, or changed since it was")
+        self.go_button.clicked.connect(lambda: self._generate(self._to_render(), every=True))
         buttons.addWidget(self.go_button)
         output.body.addLayout(buttons)
         right.addWidget(output)
         layout.addLayout(right, 3)
 
-    def prepare(self, analysis: Analysis, clips: list[tuple[float, float, float, str, dict]]) -> None:
-        if self.analysis is None or self.analysis.path != analysis.path:
-            self.rendered = {}
-            try:
-                self.fps = video_io.probe(analysis.path).fps or 30.0
-            except Exception:  # noqa: BLE001 -- only the frame step needs it
-                self.fps = 30.0
-        previous = self.clip_list.currentRow()
-        # Coming back to a finished render (Generate moves on to Upload): while it is still of these clips and its
-        # files are there, the status, the full bar and the "done" buttons stay.
-        done = (self.mode == "done" and self._finished is not None
-                and self._finished[:2] == (analysis.path, clips) and all(p.is_file() for p in self._finished[2]))
-        self.analysis, self.clips = analysis, clips
-        self._restore_rendered()
-        self._show_dest()
+    # -- the list
 
-        total = sum(self._kept(c[0], c[1]) for c in clips)
-        self.summary.setText(f"{len(clips)} reel{'s' if len(clips) != 1 else ''} · {total:.0f}s")
-        self.summary.setToolTip(f"From {analysis.path.name} · 1080×1920 MP4")
+    def available(self) -> bool:
+        """Is there any reel to edit? (The page is locked without one.)"""
+        return any(r.has_cut() for r in cuts.everything())
+
+    def prepare(self, focus: str | None = None) -> None:
+        """Read the reels again; `focus`: the id of the reel to open on (else the one open stays)."""
+        current = self._reel(self.clip_list.currentRow())
+        wanted = focus or (current.id if current is not None else None)
+        videos = youtube.VideoList.load()
+        sent = {videos.file(s).resolve() for s in videos.shorts if s.uploaded and videos.file(s) is not None}
+        self.reels = [r for r in cuts.everything() if r.has_cut() and r.final_file.resolve() not in sent]
         self.clip_list.blockSignals(True)
         self.clip_list.clear()
-        for row in range(len(clips)):
-            self.clip_list.addItem("")
+        names = {f.name: (d.get("name") or f.name) for f, d in library.recordings()}
+        recording, chosen, first = None, None, None
+        for index, reel in enumerate(self.reels):
+            if reel.recording != recording:
+                recording = reel.recording
+                header = QListWidgetItem(f"🎬 {names.get(recording, recording)}")
+                header.setFlags(Qt.ItemFlag.NoItemFlags)
+                font = header.font()
+                font.setBold(True)
+                header.setFont(font)
+                self.clip_list.addItem(header)
+            item = QListWidgetItem("")
+            item.setData(Qt.ItemDataRole.UserRole, index)
+            self.clip_list.addItem(item)
+            row = self.clip_list.count() - 1
             self._label_row(row)
-        if clips:
-            self.clip_list.setCurrentRow(min(max(previous, 0), len(clips) - 1))
+            first = row if first is None else first
+            if reel.id == wanted:
+                chosen = row
+        chosen = chosen if chosen is not None else first
         self.clip_list.blockSignals(False)
-        if not done:
-            self.bar.setRange(0, 100)
-            self.bar.setValue(0)
-            self.status.setText("")
-        self.go_button.setText(f"Generate {len(clips)} reel{'s' if len(clips) != 1 else ''}")
-        self._set_mode("done" if done else "ready")
-        self.panel.cuts = [(c[0], c[1]) for c in clips]
-        self.panel.set_recording(analysis.path)
-        if clips:
-            self._show_row(self.clip_list.currentRow(), play=False)
+        todo = len(self._to_render())
+        self.summary.setText(f"{len(self.reels)} reel{'s' if len(self.reels) != 1 else ''}"
+                             + (f" · {todo} to render" if todo else ""))
+        self.summary.setToolTip("Reels with their cut made in Select, of every recording · 1080×1920 MP4")
+        self.go_button.setText(f"Generate {todo} reel{'s' if todo != 1 else ''}" if todo else "Generate")
+        if self.mode != "rendering":
+            self._set_mode("ready" if self.mode != "done" else "done")
+        self.panel.set_reels(self.reels)
+        if chosen is not None:
+            self.clip_list.setCurrentRow(chosen)
+            self._show_row(chosen, play=False)
         else:
             self.panel.set_reel(None)
-            self.player.clear("No reels selected (Select)")
+            self.player.clear("No reels to edit:\ngenerate cuts in Creation › 3 Select")
+        self._show_dest()
 
-    def _restore_rendered(self) -> None:
-        """Reels made in an earlier session, from the video list."""
-        videos = youtube.VideoList.load()
-        dest = self._dest().resolve()
-        for start, end, *_rest in self.clips:
-            for short in videos.shorts:
-                file = videos.file(short)
-                if (short.start is not None and short.end is not None and abs(short.start - start) < 0.011
-                        and abs(short.end - end) < 0.011 and file is not None and file.is_file()
-                        and file.resolve().parent == dest):
-                    self.rendered.setdefault((start, end), file)
+    def _reel(self, row: int) -> cuts.ReelCut | None:
+        item = self.clip_list.item(row) if row >= 0 else None
+        index = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        return self.reels[index] if index is not None and 0 <= index < len(self.reels) else None
 
-    def _kept(self, start: float, end: float) -> float:
-        menus = self.analysis.menus if self.analysis is not None else None
-        return sum(b - a for a, b in subtract(start, end, menus)) if menus else end - start
+    def _row_of(self, reel: cuts.ReelCut) -> int | None:
+        for row in range(self.clip_list.count()):
+            if self._reel(row) is reel:
+                return row
+        return None
+
+    def _to_render(self) -> list[cuts.ReelCut]:
+        return [r for r in self.reels if not r.rendered() or r.outdated()]
+
+    def _kept(self, reel: cuts.ReelCut) -> float:
+        return sum(b - a for a, b in subtract(reel.start, reel.end, reel.menus)) if reel.menus else reel.end - reel.start
 
     def _label_row(self, row: int) -> None:
-        start, end, _peak, label, ai = self.clips[row]
-        what = ai.get("title") or label
-        done = (start, end) in self.rendered
+        reel = self._reel(row)
         item = self.clip_list.item(row)
-        item.setText(f"{'✅ ' if done else ''}{row + 1}.  {ICONS.get(label, '')} {what[:48]}   {clock(start)}  ·  "
-                     f"{self._kept(start, end):.0f}s")
-        name = pipeline.moment_name(self.analysis.path, start)
-        item.setToolTip(f"{clock(start)} → {clock(end)}  →  {name}" + ("  (rendered)" if done else ""))
-
-    def _item(self, row: int) -> dict:
-        start, end, peak, _label, ai = self.clips[row]
-        return {"start": start, "end": end, "peak": peak, "best_at": (ai or {}).get("best_at"),
-                "menus": self.analysis.menus, "title": (ai or {}).get("title") or ""}
+        if reel is None or item is None:
+            return
+        what = cuts.upload_title(reel)
+        mark = "🔄 " if reel.outdated() else "✅ " if reel.rendered() else ""
+        item.setText(f"   {mark}{ICONS.get(reel.label, '')} {what[:48]}   {clock(reel.start)}  ·  {self._kept(reel):.0f}s")
+        item.setToolTip(f"{clock(reel.start)} → {clock(reel.end)}  ·  {reel.id}"
+                        + ("\nChanged since it was rendered: render it again" if reel.outdated()
+                           else "\nRendered" if reel.rendered() else ""))
 
     def _set_mode(self, mode: str) -> None:
         """ready -> rendering -> done. Each mode shows only the buttons that make sense in it."""
@@ -1920,67 +2177,78 @@ class ShortsStep(Step):
         idle = mode != "rendering"      # after a render everything can be changed and generated again
         self.go_button.setVisible(idle)
         self.one_button.setVisible(idle)
+        self.go_button.setEnabled(bool(self._to_render()))
         self.cancel_button.setVisible(not idle)
         self.cancel_button.setEnabled(not idle)
-        self.open_button.setVisible(mode == "done")
         self.new_button.setVisible(mode == "done")
-        for widget in (self.panel,):
-            widget.setEnabled(idle)
+        self.panel.setEnabled(idle)
+        self.clip_list.setEnabled(idle)
         self._update_view_buttons()
         self.mode_changed.emit(mode)
 
     # -- the player
 
-    def _cut(self, row: int) -> tuple[float, float] | None:
-        return (self.clips[row][0], self.clips[row][1]) if 0 <= row < len(self.clips) else None
-
     def _update_view_buttons(self) -> None:
-        cut = self._cut(self.clip_list.currentRow())
-        has_file = cut is not None and cut in self.rendered and self.rendered[cut].is_file()
+        reel = self._reel(self.clip_list.currentRow())
         busy = self.mode == "rendering"
-        self.file_button.setEnabled(has_file and not busy)
-        self.one_button.setEnabled(cut is not None and not busy)
+        self.file_button.setEnabled(reel is not None and reel.rendered() and not busy)
+        self.one_button.setEnabled(reel is not None and not busy)
+        self.open_button.setEnabled(reel is not None)
         if self.file_button.isChecked() and not self.file_button.isEnabled():
             self.preview_button.setChecked(True)
 
     def _row_changed(self, row: int) -> None:
+        reel = self._reel(row)
+        if reel is not None and reel.framing:
+            cuts.put_framing(self.prefs, reel.framing)        # the reel's own framing is the one shown
+        self.panel.show_framing()
         self._show_row(row)
+        self._show_dest()
 
     def _show_row(self, row: int, play: bool = True) -> None:
-        cut = self._cut(row)
-        if self.analysis is None or cut is None:
+        reel = self._reel(row)
+        if reel is None:
             return
-        self.panel.set_reel(self._item(row))
+        self.panel.set_reel(reel)
         self._update_view_buttons()
-        if self.file_button.isChecked():
-            self.player.show_file(self.rendered[cut], self.fps, play=play)
+        if self.file_button.isChecked() and reel.rendered():
+            self.player.show_file(reel.final_file, reel.fps, play=play)
             return
         try:
-            settings = Framing.from_prefs(self.prefs)
+            settings = Framing.from_prefs(self.prefs, reel.game)
         except Exception as error:  # noqa: BLE001
             self.player.clear(f"Framing not valid:\n{error}")
             return
-        mode = self.prefs.get("framing/mode")
         span = self.panel.teaser_span()
-        item = self._item(row)
-        reel = Reel(pipeline.reel_pieces(item, span), span is not None)
-        self.player.show_preview(self.analysis.path, reel, settings, mode, self.fps, play=play)
+        clip = Reel(pipeline.reel_pieces(reel.item(), span), span is not None)
+        self.player.show_preview(reel.preview_file, clip, settings, self.prefs.get("framing/mode"), reel.fps,
+                                 play=play, offset=reel.preview_offset)
         self._show_overlay()
 
     def _show_overlay(self) -> None:
-        if self.analysis is not None and self.panel.item is not None:
-            self.player.set_template(self.panel.template, self.panel.title_text(),
-                                     self.analysis.player_words, self.analysis.game_words,
+        reel = self._reel(self.clip_list.currentRow())
+        if reel is not None and self.panel.item is not None:
+            self.player.set_template(self.panel.template, self.panel.title_text(), reel.words, reel.game_words,
                                      editing=self.panel.current_kind() == "caption")
+
+    def _edited(self) -> None:
+        """The reel picked changed: its row shows whether it needs rendering again."""
+        row = self.clip_list.currentRow()
+        self._label_row(row)
+        todo = len(self._to_render())
+        self.go_button.setText(f"Generate {todo} reel{'s' if todo != 1 else ''}" if todo else "Generate")
+        self.go_button.setEnabled(bool(todo) and self.mode != "rendering")
 
     def _template_changed(self) -> None:
         if self.file_button.isChecked():         # like framing: seen on the preview, not on a finished file
             self.preview_button.setChecked(True)
             self._show_row(self.clip_list.currentRow(), play=self.player.playing())
         self._show_overlay()
+        self._edited()
 
     def _reel_changed(self) -> None:
         """The teaser was added, removed or moved: the preview plays the new pieces, from the teaser."""
+        self._edited()
         if self.file_button.isChecked():
             return
         self._show_row(self.clip_list.currentRow(), play=self.player.playing())
@@ -2004,11 +2272,20 @@ class ShortsStep(Step):
             self.panel.set_span(span)
 
     def _framing_changed(self) -> None:
+        reel = self._reel(self.clip_list.currentRow())
+        if reel is not None:                     # kept with the reel; the prefs keep it for the next new reel
+            reel.framing = cuts.framing_of(self.prefs)
+            reel.edited_at = cuts._now()
+            try:
+                reel.save()
+            except OSError:
+                pass
+            self._edited()
         if self.file_button.isChecked():         # framing is seen on the preview, not on a finished file
             self.preview_button.setChecked(True)
             self._show_row(self.clip_list.currentRow(), play=self.player.playing())
         try:
-            settings = Framing.from_prefs(self.prefs)
+            settings = Framing.from_prefs(self.prefs, reel.game if reel is not None else None)
         except Exception:  # noqa: BLE001 -- the panel's own limits keep this rare; the render reports it
             return
         self.player.set_framing(settings, self.prefs.get("framing/mode"))
@@ -2016,46 +2293,57 @@ class ShortsStep(Step):
     def leave(self) -> None:
         self.player.pause()
 
+    def release(self) -> None:
+        """Let go of the files being played (Select is about to write or delete cuts)."""
+        self.player.clear("Pick a reel")
+
     # -- render
 
     def _show_dest(self) -> None:
-        self.dest_label.setText(f"Saving to {self._dest()}" if self.analysis is not None else "")
+        reel = self._reel(self.clip_list.currentRow())
+        self.dest_label.setText(f"Saving to {reel.final_file}" if reel is not None else "")
         self.dest_label.setToolTip(self.dest_label.text())
 
-    def _dest(self) -> Path:
-        """The reels of the recording open: in its own folder of cache/."""
-        return library.reels_dir(self.analysis.path)
-
-    def _generate(self, rows: list[int], every: bool = False) -> None:
-        rows = [r for r in rows if 0 <= r < len(self.clips)]
-        if self.analysis is None or not rows:
+    def _generate(self, reels: list, every: bool = False) -> None:
+        reels = [r for r in reels if r is not None]
+        if not reels:
             return
-        source, dest = self.analysis.path, self._dest()
-        items = [self._item(r) for r in rows]
-        words, game_words = self.analysis.player_words, self.analysis.game_words
-        mode, edits = self.prefs.get("framing/mode"), self.panel.edits
-        voice_info = self.analysis.voice or {}
-        voice_track = voice_info.get("track") if voice_info.get("mode") == "track" else None
-        library.remember(source, self.analysis.game)
-        try:
-            settings = Framing.from_prefs(self.prefs)
-        except Exception as error:  # noqa: BLE001
-            QMessageBox.warning(self, APP_NAME, f"The framing is not valid:\n{error}")
-            return
+        plans = []
+        for reel in reels:
+            values = reel.framing or cuts.framing_of(self.prefs)
+            try:
+                settings = Framing.from_values(values, reel.game)
+            except Exception as error:  # noqa: BLE001
+                QMessageBox.warning(self, APP_NAME, f"The framing of {reel.id} is not valid:\n{error}")
+                return
+            if reel.framing is None:                 # rendered with the framing of now: it becomes its own
+                reel.framing = dict(values)
+            plans.append((reel, settings, values.get("mode") or "bars"))
         if self.file_button.isChecked():
             # Windows keeps a playing file locked: let go of it before it is written again.
             self.preview_button.setChecked(True)
             self._show_row(self.clip_list.currentRow(), play=False)
         cancel = video_io.Canceller()
-        self.bar.setRange(0, 100)
+        self.bar.setRange(0, 1000)
         self.bar.setValue(0)
-        self._rendering, self._every = rows, every
+        self._rendering, self._every = reels, every
         self._set_mode("rendering")
+        total = sum(r.end - r.start for r in reels) or 1.0
 
         def job(log, progress):
-            return pipeline.make_shorts(source, items, dest, settings=settings, mode=mode, edits=edits,
-                                        words=words, game_words=game_words,
-                                        voice_track=voice_track, log=log, progress=progress, cancel=cancel)
+            written, done = [], 0.0
+            log(f"🎬 {len(plans)} reel{'s' if len(plans) != 1 else ''} · 1080×1920")
+            for reel, settings, mode in plans:
+                cancel.check()
+                share = reel.end - reel.start
+
+                def report(d, t, base=done, share=share):
+                    progress(int(1000 * (base + (share * d / t if t else 0)) / total), 1000)
+
+                written.append(cuts.render(reel, settings, mode, log=log, progress=report, cancel=cancel))
+                log(f"      ✅ {reel.id}")
+                done += share
+            return written
 
         self.render_runner.start(job, cancel, self._rendered, self._render_failed, self._render_cancelled)
 
@@ -2069,88 +2357,88 @@ class ShortsStep(Step):
             self.bar.setValue(done)
 
     def _rendered(self, written: list[Path]) -> None:
-        for row, path in zip(self._rendering, written):
-            self.rendered[self._cut(row)] = path
-            self._label_row(row)
-        self._write_titles(self.panel.edits)
-        learned = self._record_picks(self._rendering[:len(written)])
+        made = self._rendering[:len(written)]
+        self._record(made)
         self.bar.setValue(self.bar.maximum())
         self.status.setText(f"✅ {len(written)} reel{'s' if len(written) != 1 else ''} saved")
-        self.status.setToolTip(str(self._dest()) + (f"\nAdded to the evaluation set as {learned}" if learned else ""))
         self.render_count += 1
-        self._finished = (self.analysis.path, list(self.clips), list(written)) if self.analysis is not None else None
+        self._last = written[-1] if written else self._last
+        current = self._reel(self.clip_list.currentRow())
         self._set_mode("done")
-        # The player stays on the Preview, with the teaser, framing and overlays the reel was set up with:
-        # the finished file is one click away ("Rendered reel") and is what Upload plays.
+        self.prepare(current.id if current is not None else None)
         if self._every:
             self.generated.emit()          # last: the window moves to Upload, which reads what was written above
 
-    def _record_picks(self, rows: list[int]) -> str | None:
-        """The reels just made become labels in the evaluation set: what the AI should have ranked first."""
-        if self.analysis is None or not rows:
-            return None
-        from .evaluation import picks
+    def _record(self, made: list[cuts.ReelCut]) -> None:
+        """The reels just rendered: into the video list Upload posts from, beside their recording in
+        <stem>_titles.txt, and into the evaluation set as what the AI should have ranked first."""
+        by_recording: dict[str, list[cuts.ReelCut]] = {}
+        for reel in made:
+            by_recording.setdefault(reel.recording, []).append(reel)
+        for _name, reels in by_recording.items():
+            game = reels[0].game
+            description = start_description(getattr(self, "prefs", None), game)
+            try:
+                youtube.record_render(game, [(r.final_file, r.start, r.end, cuts.upload_title(r), description)
+                                             for r in reels],
+                                      retitled={str(r.final_file) for r in reels if r.edits.title},
+                                      reviews={r.final_file: r.ai or {} for r in reels},
+                                      moments={r.final_file: r.fingerprint for r in reels if r.fingerprint})
+            except OSError:
+                pass
+            self._write_titles(reels[0], reels)
+            self._record_picks(reels)
 
-        voice = self.analysis.voice or {}
-        clips = [{"start": self.clips[r][0], "end": self.clips[r][1], "label": self.clips[r][3],
-                  "title": (self.clips[r][4] or {}).get("title", "")} for r in rows]
-        try:
-            return picks.record(self.analysis.path, self.analysis.game, self.analysis.duration, clips,
-                                voice_track=voice.get("track") if voice.get("mode") == "track" else None)
-        except Exception:  # noqa: BLE001 -- a labelling problem must never spoil a finished render
-            return None
-
-    def _write_titles(self, edits: dict | None = None) -> None:
-        """Titles and descriptions beside the shorts, ready to paste when posting: every reel rendered."""
-        edits = edits or {}
-        made = [(self.rendered[c[:2]], c[4] or {}, upload_title(c, edits) if (c[4] or {}).get("title") or _typed_title(c, edits) else "")
-                for c in self.clips if c[:2] in self.rendered]
-        if self.analysis is None or not made:
+    def _write_titles(self, reel: cuts.ReelCut, made: list | None = None) -> None:
+        """Titles and descriptions of every rendered reel of `reel`'s recording, beside them, ready to paste
+        when posting. `made`: the reels just rendered, as they are now."""
+        fresh = {r.id: r for r in made or []}
+        siblings = [fresh.get(r.id, r) for r in cuts.of_recording(reel.folder.parent.parent)]
+        siblings = [r for r in siblings if r.rendered()]
+        if not siblings:
             return
+        description = start_description(getattr(self, "prefs", None), reel.game)
         lines = []
-        for path, ai, title in made:
-            lines.append(path.name)
-            if title:
-                lines.append(f"  Title: {title}")
-            description = start_description(getattr(self, "prefs", None), self.analysis.game)
+        for r in siblings:
+            lines += [r.id, f"  Title: {cuts.upload_title(r)}"]
             if description:
                 lines.append(f"  Description: {description}")
             lines.append("")
-        target = made[0][0].parent / f"{self.analysis.path.stem}_titles.txt"
         try:
-            target.write_text("\n".join(lines), encoding="utf-8")
+            (reel.folder.parent / f"{Path(reel.source).stem}_titles.txt").write_text("\n".join(lines), encoding="utf-8")
         except OSError:
             pass
-        # The same, into the list Upload posts from.
-        from . import youtube
 
-        rendered = [(self.rendered[c[:2]], c[0], c[1], upload_title(c, edits), start_description(getattr(self, "prefs", None), self.analysis.game))
-                    for c in self.clips if c[:2] in self.rendered]
-        typed = {self.rendered[c[:2]].name for c in self.clips if c[:2] in self.rendered and _typed_title(c, edits)}
+    def _record_picks(self, reels: list[cuts.ReelCut]) -> None:
+        from .evaluation import picks
+
+        reel = reels[0]
+        clips = [{"start": r.start, "end": r.end, "label": r.label, "title": (r.ai or {}).get("title", "")}
+                 for r in reels]
         try:
-            reviews = {self.rendered[c[:2]]: c[4] or {} for c in self.clips if c[:2] in self.rendered}
-            youtube.record_render(self.analysis.game, rendered, retitled=typed, reviews=reviews,
-                                  moments=fingerprints(self.analysis, self.clips, self.rendered))
-        except OSError:
+            picks.record(Path(reel.source), reel.game, reel.duration, clips, voice_track=reel.voice_track)
+        except Exception:  # noqa: BLE001 -- a labelling problem must never spoil a finished render
             pass
 
     def last_rendered(self) -> Path | None:
         """The reel Upload opens on: the one picked in the list if it was rendered, else the latest rendered."""
-        cut = self._cut(self.clip_list.currentRow())
-        if cut is not None and cut in self.rendered:
-            return self.rendered[cut]
-        return list(self.rendered.values())[-1] if self.rendered else None
+        reel = self._reel(self.clip_list.currentRow())
+        if reel is not None and reel.rendered():
+            return reel.final_file
+        return self._last
 
     def _render_failed(self, error: str) -> None:
-        QMessageBox.critical(self, APP_NAME, f"The shorts could not be made:\n{error}")
+        QMessageBox.critical(self, APP_NAME, f"The reels could not be made:\n{error}")
         self.status.setText("Failed.")
         self._set_mode("ready")
+        self.prepare()
 
     def _render_cancelled(self) -> None:
         self.status.setText("Cancelled.")
         self.status.setToolTip("Reels finished before the cancel are kept.")
         self.bar.setValue(0)
         self._set_mode("ready")
+        self.prepare()
 
     def _cancel(self) -> None:
         self.cancel_button.setEnabled(False)
@@ -2158,9 +2446,9 @@ class ShortsStep(Step):
         self.render_runner.stop()
 
     def _open_dest(self) -> None:
-        if self.analysis is not None and self._dest().is_dir():
-            dest = self._dest()
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest)))
+        reel = self._reel(self.clip_list.currentRow())
+        if reel is not None and reel.folder.is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(reel.folder)))
 
     def busy(self) -> bool:
         return self.render_runner.busy()

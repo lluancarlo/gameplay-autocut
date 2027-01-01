@@ -405,7 +405,7 @@ def record_render(game: str, made: list[tuple[Path, float, float, str, str]],
     """Create rendered these (file, start, end, title, description): add them to the video list.
 
     A file already listed keeps its edited title, description, date and upload; only its cut is
-    refreshed -- except the title of a file named in `retitled` (its Title text was typed in Create: the
+    refreshed -- except the title of a file in `retitled` (its path or name: its Title text was typed in Edit, the
     newer word). Shorts listed before and not rendered now stay. `reviews`: the AI review by file;
     `moments`: the fingerprint by file (learning.fingerprint), which stays on the short once uploaded.
     """
@@ -423,7 +423,7 @@ def record_render(game: str, made: list[tuple[Path, float, float, str, str]],
         short.event, short.ai_score = str(review.get("event") or ""), review.get("score")
         if (moments or {}).get(file) and not short.uploaded:
             short.moment = dict(moments[file])       # an uploaded short keeps the cut it was posted with
-        if file.name in retitled and not short.uploaded:
+        if (str(file) in retitled or file.name in retitled) and not short.uploaded:
             short.title = title
     videos.save()
 

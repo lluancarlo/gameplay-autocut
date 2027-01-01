@@ -262,19 +262,21 @@ def test_channel_tab_shows_the_card_and_settings_switch_it(qt, tmp_path, monkeyp
         tab.stop_for_close()
 
 
-def test_create_saves_each_reels_fingerprint_with_menus_taken_out(qt, tmp_path):
+def test_edit_saves_each_reels_fingerprint_with_menus_taken_out(qt, tmp_path):
+    from src import cuts
     from src.steps import ShortsStep
 
-    out = config.DATA_DIR / "videos" / "rec" / "reels"
-    out.mkdir(parents=True)
-    reel = out / "a.mp4"
-    reel.write_bytes(b"\0")
     analysis = _analysis()
     analysis.path, analysis.menus = tmp_path / "rec.mkv", [[40.0, 44.0]]
-    clips = [(30.0, 50.0, 35.0, "crash", {"title": "Boom", "event": "crash", "score": 9}),
-             (60.0, 70.0, 65.0, "chase", None)]                                  # not rendered
-    step = SimpleNamespace(clips=clips, rendered={(30.0, 50.0): reel}, analysis=analysis)
-    ShortsStep._write_titles(step)
+    ai = {"title": "Boom", "event": "crash", "score": 9}
+    # what Select keeps with the reel when it cuts it: the menus inside the cut are left out of its length
+    found = learning.fingerprint(analysis, 30.0, 50.0, "crash", ai, kept=16.0)
+    reel = cuts.ReelCut(folder=config.DATA_DIR / "videos" / "rec" / "reels" / "a", id="a", source=str(analysis.path),
+                        recording="rec", label="crash", ai=ai, start=30.0, end=50.0, fingerprint=found)
+    reel.save()
+    reel.final_file.write_bytes(b"\0")
+    step = SimpleNamespace(prefs=None, _write_titles=lambda *a: None, _record_picks=lambda *a: None)
+    ShortsStep._record(step, [reel])
     [short] = youtube.VideoList.load().shorts
     assert short.moment["length"] == 16.0 and short.moment["ai_event"] == "crash"
     assert set(short.moment["signals"]) == {"action", "crash"}

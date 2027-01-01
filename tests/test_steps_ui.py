@@ -152,6 +152,25 @@ def _analysis(tmp_path):
                     waveform={"rate": 20, "game": np.full(6000, 0.2, dtype=np.float16), "voice": None})
 
 
+def _cut(analysis, index, session=None):
+    """Moment `index` of `analysis` with its reel's cut made, as Select's Generate cut leaves it (the
+    videos are stand-ins: nothing here decodes them)."""
+    from src import cuts, library
+
+    library.remember(analysis.path, "gta6")
+    start, end = session.ranges[index] if session is not None else (analysis.moments[index].start,
+                                                                       analysis.moments[index].end)
+    reel = cuts.new(analysis.path, analysis, index, start, end)
+    reel.folder.mkdir(parents=True, exist_ok=True)
+    reel.cut_file.write_bytes(b"\0")
+    reel.preview_file.write_bytes(b"\0")
+    reel.cut_at = cuts._now()
+    reel.save()
+    if session is not None:
+        session.refresh_reels()
+    return reel
+
+
 @pytest.fixture()
 def tabs(app, tmp_path, monkeypatch):
     from src import steps
@@ -318,21 +337,66 @@ def test_the_table_checks_highlights_and_follows_the_cuts(tabs):
     first = select._row_of(0)
     assert select._index_of(0) == 0                                # sorted by score, best first
     assert select.table.item(first, select.AI).text() == "8" and select.table.item(first, select.LENGTH).text() == "25s"
+    assert select.COLUMNS == ("", "", "Status", "Score", "AI", "Detected", "Start", "Length", "Menu")
     select.table.item(first, select.CHECK).setCheckState(Qt.CheckState.Checked)
-    assert session.picked == {0}
-    assert select.table.item(first, select.TITLE).background().color().alpha() > 0      # yellow
+    assert select.checked == {0} and session.picked == set()      # checked is not cut yet
+    assert select.generate_button.text() == "Generate cut (1)" and not select.remove_button.isEnabled()
+    _cut(session.analysis, 0, session)
+    first = select._row_of(0)
+    assert session.picked == {0} and select.table.item(first, select.STATUS).text() == "✂ Cut"
+    assert select.table.item(first, select.SCORE).background().color().alpha() > 0      # its own colour
     assert clips._card(0).background().color().alpha() > 0                              # tab 2 shows it too
-    session.set_range(0, 100.0, 140.0)
-    assert select.table.item(select._row_of(0), select.LENGTH).text() == "35s"
+    session.set_range(0, 100.0, 140.0)                             # moved in Moments after the cut
+    first = select._row_of(0)
+    assert select.table.item(first, select.LENGTH).text() == "35s"
+    assert session.status(0) == "changed" and select.table.item(first, select.STATUS).text() == "Changed"
+    assert select.table.cellWidget(first, select.STATUS).text() == "Regenerate cut"
     session.analysis.min_ai = 6.0                                  # an analysis with a minimum AI score
+    select.checked = set()
     select.min_score.setValue(9.0)                                 # the AI gave 8 ...
-    assert not select.table.isRowHidden(select._row_of(0))         # ... but a checked clip stays
+    assert not select.table.isRowHidden(select._row_of(0))         # ... but a clip with a cut stays
     assert select.table.isRowHidden(select._row_of(1))             # not reviewed: hidden
     opened = []
     select.open_clip.connect(opened.append)
     select._open_row(select._row_of(1))
     assert opened == [1]
-    assert session.clips()[0][:2] == (100.0, 140.0)
+
+
+def test_generate_cut_regenerates_and_remove_keeps_the_edits(tabs, monkeypatch):
+    from src import cuts, reel_elements, steps
+
+    session, _clips, select = tabs
+    session.analysis.path.write_bytes(b"recording")
+    made = []
+
+    def make(reel, source, cancel=None, progress=None):            # what cuts.make leaves, without ffmpeg
+        made.append((reel.id, reel.start, reel.end))
+        reel.cut_file.parent.mkdir(parents=True, exist_ok=True)
+        reel.cut_file.write_bytes(b"\0")
+        reel.preview_file.write_bytes(b"\0")
+        reel.cut_at = cuts._now()
+        reel.save()
+        return reel
+
+    monkeypatch.setattr(steps.cuts, "make", make)
+    monkeypatch.setattr(select.runner, "start", lambda job, cancel, done, *_r: done(job(lambda _l: None,
+                                                                                       lambda *_a: None)))
+    select.generate([0, 1])
+    assert session.picked == {0, 1} and [m[1:] for m in made] == [(100.0, 130.0), (200.0, 220.0)]
+    reel = session.reels[0]
+    reel.edits = reel_elements.ReelEdits(title="Mine")              # edited in Edit
+    reel.save()
+    session.set_range(0, 99.0, 130.0)                              # a second earlier, in Moments
+    assert select.state(0) == "changed"
+    select.generate([0])
+    again = session.reels[0]
+    assert made[-1] == (reel.id, 99.0, 130.0) and again.id == reel.id and again.edits.title == "Mine"
+    assert select.state(0) == "cut"
+    monkeypatch.setattr(steps.QMessageBox, "question", lambda *a, **k: steps.QMessageBox.StandardButton.Yes)
+    select.remove([0])
+    gone = cuts.load(reel.folder)
+    assert not gone.cut_file.exists() and not gone.preview_file.exists() and gone.edits.title == "Mine"
+    assert select.state(0) == "" and session.picked == {1}
 
 
 def test_tabs_unlock_in_order_and_an_unsaved_cut_holds_the_tab(app, tmp_path, monkeypatch):
@@ -345,7 +409,7 @@ def test_tabs_unlock_in_order_and_an_unsaved_cut_holds_the_tab(app, tmp_path, mo
         assert enabled() == [True, False, False, False]
         window._loaded(_analysis(tmp_path))
         assert enabled() == [True, True, True, False] and window.tabs.currentIndex() == window.CLIPS
-        window.session.set_picked([1], True)
+        _cut(window.session.analysis, 1, window.session)
         assert enabled() == [True, True, True, True]
         window.clips_tab.open_clip(0)
         window.clips_tab._start_edit(0)
@@ -355,9 +419,9 @@ def test_tabs_unlock_in_order_and_an_unsaved_cut_holds_the_tab(app, tmp_path, mo
         assert window.tabs.currentIndex() == window.CLIPS              # stayed to finish the cut
         monkeypatch.setattr(steps.QMessageBox, "question", lambda *a, **k: steps.QMessageBox.StandardButton.Save)
         window.tabs.setCurrentIndex(window.SHORTS)
-        assert window.tabs.currentIndex() == window.SHORTS and window.shorts_tab.clips[0][:2] == (200.0, 220.0)
+        assert window.tabs.currentIndex() == window.SHORTS and window.shorts_tab.reels[0].start == 200.0
         window._analysis_running(True)
-        assert enabled() == [True, False, False, False]
+        assert enabled() == [True, False, False, True]                 # Edit needs no analysis: its reels are cut
     finally:
         for step in window.steps:
             step.stop_for_close()
@@ -445,88 +509,116 @@ def reels(app, tmp_path, monkeypatch):
     monkeypatch.setattr(picks, "default_folder", lambda: tmp_path / "eval")   # never the real eval set
     prefs = steps.Prefs()
     prefs.set("framing/mode", "bars")
-    monkeypatch.setattr("src.reels_panel.grab_frame", lambda path: None)   # the recording is not a real file
+    monkeypatch.setattr("src.reels_panel.grab_frame", lambda *a: None)   # the preview is not a real video
     tab = steps.ShortsStep(prefs)
     analysis = _analysis(tmp_path)
-    clips = [(100.0, 130.0, 120.0, "loud", {"title": "Big jump"}), (200.0, 220.0, 210.0, "loud", {})]
-    tab.prepare(analysis, clips)
-    yield tab, analysis, clips, tmp_path
+    made = [_cut(analysis, 0), _cut(analysis, 1)]
+    tab.prepare()
+    yield tab, analysis, made, tmp_path
     tab.stop_for_close()
 
 
+def _pick(tab, n):
+    """Select the n-th reel of the list (the list also has a line per recording)."""
+    tab.clip_list.setCurrentRow(tab._row_of(tab.reels[n]))
+
+
 def test_picking_a_reel_loads_its_pieces_into_the_player(reels):
-    tab, _analysis_, _clips, _tmp = reels
-    assert tab.clip_list.count() == 2 and tab.clip_list.currentRow() == 0
+    tab, _analysis_, _made, _tmp = reels
+    assert len(tab.reels) == 2 and tab.clip_list.count() == 3          # a line for the recording, then its reels
+    assert tab._reel(0) is None and tab._reel(tab.clip_list.currentRow()) is tab.reels[0]
     assert tab.player.reel.pieces == [(100.0, 110.0), (115.0, 130.0)] and not tab.player.file_mode
+    assert tab.player.source() == tab.reels[0].preview_file             # the 1080p preview, not the recording
     assert not tab.file_button.isEnabled() and tab.one_button.isEnabled()
     tab.panel.add_element("teaser")
     assert tab.player.reel.teaser and tab.player.reel.pieces[0] == (119.25, 120.75)
-    tab.clip_list.setCurrentRow(1)
+    _pick(tab, 1)
     assert tab.player.reel.pieces[-1] == (200.0, 220.0)
 
 
 def test_elements_follow_the_selected_reel_and_apply_to_all(reels):
-    tab, _analysis_, _clips, _tmp = reels
-    assert tab.panel.cuts == [(100.0, 130.0), (200.0, 220.0)]
+    tab, _analysis_, made, _tmp = reels
+    assert set(tab.panel.reels) == {r.id for r in made}
     tab.panel.add_element("title")                    # reel 1 only
     assert tab.player.template.title is not None
-    tab.clip_list.setCurrentRow(1)
+    _pick(tab, 1)
     assert tab.player.template.title is None and tab.panel.template.title is None
-    tab.clip_list.setCurrentRow(0)
+    _pick(tab, 0)
     assert tab.player.template.title is not None
     tab.panel.apply_to_all()
-    tab.clip_list.setCurrentRow(1)
+    _pick(tab, 1)
     assert tab.player.template.title is not None
+
+
+def test_framing_is_per_reel_and_the_last_one_set_starts_the_next(reels):
+    from src import cuts
+
+    tab, _analysis_, made, _tmp = reels
+    tab.panel.zoom.setValue(0.8)                       # reel 1
+    assert cuts.load(made[0].folder).framing["zoom"] == pytest.approx(0.8)
+    _pick(tab, 1)                                      # no framing of its own: the last one set
+    assert tab.panel.zoom.value() == pytest.approx(0.8) and tab.reels[1].framing is None
+    tab.panel.zoom.setValue(0.5)
+    _pick(tab, 0)
+    assert tab.panel.zoom.value() == pytest.approx(0.8)
+    _pick(tab, 1)
+    assert tab.panel.zoom.value() == pytest.approx(0.5)
 
 
 def test_generating_keeps_the_preview_with_its_teaser_and_elements(reels):
-    tab, _analysis_, _clips, tmp = reels
+    tab, _analysis_, _made, tmp = reels
     tab.panel.add_element("teaser")
     tab.panel.add_element("title")
     before = (list(tab.player.reel.pieces), tab.player.reel.teaser, tab.player.template.title)
-    made = tmp / "reel.mp4"
-    made.write_bytes(b"")
-    tab._rendering = [0]
-    tab._rendered([made])
+    reel = tab.reels[0]
+    reel.final_file.write_bytes(b"")
+    tab._rendering = [reel]
+    tab._rendered([reel.final_file])
     assert tab.preview_button.isChecked() and not tab.file_button.isChecked() and not tab.player.file_mode
     assert tab.file_button.isEnabled()                 # the finished file is one click away
     assert (list(tab.player.reel.pieces), tab.player.reel.teaser, tab.player.template.title) == before
     assert tab.panel.teaser_span() is not None and tab.render_count == 1
-    assert tab.last_rendered() == made
+    assert tab.last_rendered() == reel.final_file
 
 
 def test_a_rendered_reel_plays_as_the_file_and_survives_coming_back(reels):
-    tab, analysis, clips, tmp = reels
-    made = tmp / "reel.mp4"
-    made.write_bytes(b"")
-    tab._rendering = [0]
-    tab._rendered([made])
-    assert tab.clip_list.item(0).text().startswith("✅")
+    from src import cuts
+
+    tab, _analysis_, made, tmp = reels
+    reel = tab.reels[0]
+    reel.final_file.write_bytes(b"")
+    reel.rendered_at = cuts._now()                    # as cuts.render leaves it
+    reel.save()
+    tab._rendering = [reel]
+    tab._rendered([reel.final_file])
+    row = tab._row_of(tab.reels[0])
+    assert "✅" in tab.clip_list.item(row).text()
     tab.file_button.click()                           # the file, when asked for
-    assert tab.file_button.isChecked() and tab.player.file_mode and tab.player.source() == made
-    assert (tmp / "missing_titles.txt").read_text(encoding="utf-8").startswith("reel.mp4\n  Title: Big jump")
+    assert tab.file_button.isChecked() and tab.player.file_mode and tab.player.source() == reel.final_file
+    titles = reel.folder.parent / "missing_titles.txt"
+    assert titles.read_text(encoding="utf-8").startswith(f"{reel.id}\n  Title: Big jump")
     labels = list((tmp / "eval" / "labels").glob("*.json"))
     assert len(labels) == 1 and '"rating": 3' in labels[0].read_text(encoding="utf-8")   # the reel is a label now
-    tab.prepare(analysis, clips)                      # back from another tab, same cuts: still rendered
-    assert tab.clip_list.item(0).text().startswith("✅") and tab.file_button.isEnabled()
-    moved = [(101.0, 130.0, *clips[0][2:]), clips[1]]
-    tab.prepare(analysis, moved)                       # the cut changed in tab 2: the file is stale
-    assert not tab.clip_list.item(0).text().startswith("✅") and not tab.file_button.isEnabled()
-    assert not tab.player.file_mode
+    tab.prepare()                                     # back from another tab: still rendered
+    row = tab._row_of(tab.reels[0])
+    assert "✅" in tab.clip_list.item(row).text() and tab.file_button.isEnabled()
+    again = cuts.load(reel.folder)                    # its cut made again in Select (moved in Moments)
+    again.cut_at = "9999-01-01T00:00:00"
+    again.save()
+    tab.prepare()
+    row = tab._row_of(tab.reels[0])
+    assert "🔄" in tab.clip_list.item(row).text() and tab.reels[0].outdated()
+    assert tab.go_button.text() == "Generate 2 reels"
 
 
-def test_a_finished_render_is_still_there_when_create_is_opened_again(reels):
-    tab, analysis, clips, tmp = reels
-    made = [tmp / "a.mp4", tmp / "b.mp4"]
-    for path in made:
-        path.write_bytes(b"")
-    tab._rendering = [0, 1]
-    tab._rendered(made)
-    status, tip = tab.status.text(), tab.status.toolTip()
-    tab.prepare(analysis, list(clips))                 # back from Upload, nothing changed
-    assert tab.mode == "done" and tab.status.text() == status == "✅ 2 reels saved" and tab.status.toolTip() == tip
-    assert tab.bar.value() == tab.bar.maximum()
-    assert not tab.open_button.isHidden() and not tab.new_button.isHidden()
-    tab.prepare(analysis, clips[:1])                   # another selection: ready again
-    assert tab.mode == "ready" and tab.status.text() == "" and tab.bar.value() == 0
-    assert tab.open_button.isHidden() and tab.new_button.isHidden()
+def test_a_reel_already_uploaded_is_not_in_edit(reels):
+    from src import youtube
+
+    tab, _analysis_, made, _tmp = reels
+    made[0].final_file.write_bytes(b"")
+    youtube.record_render("gta6", [(made[0].final_file, 100.0, 130.0, "t", "")])
+    videos = youtube.VideoList.load()
+    videos.shorts[0].video_id = "abc"
+    videos.save()
+    tab.prepare()
+    assert [r.id for r in tab.reels] == [made[1].id]
