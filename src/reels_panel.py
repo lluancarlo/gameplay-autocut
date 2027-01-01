@@ -1,13 +1,16 @@
-"""The right-hand panel of Create: framing, the reel's elements, and the properties of one element.
+"""The right-hand panel of Edit: framing, the reel's elements, and the properties of one element.
 
-Framing: prefs framing/*, applied live, the same for every reel. Elements (Teaser, Caption, Title) and all
-their properties belong to the selected reel and go to the recording's sidecar file; a reel has none until
-the user adds them. Every change is saved at once and announced by a signal; the tab updates the player.
+Framing: prefs framing/*, applied live; the tab keeps it with the selected reel (and puts a reel's own back
+into the prefs when it is selected), so the next new reel starts from the last one set. Elements (Teaser,
+Caption, Title) and all their properties belong to the selected reel and go to its own reel.json (cuts.py);
+a reel has none until the user adds them. Every change is saved at once and announced by a signal; the tab
+updates the player.
 """
 
 from __future__ import annotations
 
 import dataclasses
+from datetime import datetime
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
@@ -366,11 +369,12 @@ class ReelsPanel(QWidget):
     def __init__(self, prefs) -> None:
         super().__init__()
         self.prefs = prefs
+        self.game: str | None = None             # the selected reel's game: its styles and its webcam
         self.styles = reel_elements.game_styles(prefs, prefs.get("app/game"))   # what a new caption / title looks like
-        self.cuts: list[tuple[float, float]] = []   # (start, end) of every reel of the list, set by the tab
-        self.recording = None
-        self.edits: dict[str, ReelEdits] = {}
-        self.item: dict | None = None            # the selected reel: start, end, best_at, title, ...
+        self.reels: dict[str, object] = {}       # every reel of the list (cuts.ReelCut) by id, set by the tab
+        self.reel = None                         # the selected one
+        self._unsaved: set[str] = set()          # ids whose edits are not in their reel.json yet
+        self.item: dict | None = None            # the selected reel: id, start, end, best_at, title, ...
         self.source_size: tuple[int, int] | None = None
         self.selector: RectSelector | None = None
 
@@ -435,7 +439,7 @@ class ReelsPanel(QWidget):
         for widget in (self.zoom, self.offset, self.opacity, self.blur):
             widget.valueChanged.connect(self._framing_edited)
 
-        # webcam: filled in once a recording is known (set_recording)
+        # webcam: filled in once a reel is picked (set_reel), from its preview
         self.cam_box = QWidget()
         self.cam_layout = QVBoxLayout(self.cam_box)
         self.cam_layout.setContentsMargins(0, 0, 0, 0)
@@ -445,7 +449,7 @@ class ReelsPanel(QWidget):
         for name in ("X", "Y", "W", "H"):
             spin = QSpinBox()
             spin.setRange(0, 99999)
-            spin.setToolTip(f"{name} of the webcam box, in pixels of the recording")
+            spin.setToolTip(f"{name} of the webcam box, in pixels of the reel's picture")
             spin.valueChanged.connect(self._cam_spin_edited)
             self.cam_spins[name] = spin
             cam_row.addWidget(QLabel(name))
@@ -503,7 +507,8 @@ class ReelsPanel(QWidget):
 
     def _cam_rect(self):
         """The saved webcam rectangle, else the game's own, else a corner."""
-        return parse_rect(self.prefs.get("framing/cam_rect")) or game_webcam(self.prefs.get("app/game")) or DEFAULT_CAM
+        game = self.game or self.prefs.get("app/game")
+        return parse_rect(self.prefs.get("framing/cam_rect")) or game_webcam(game) or DEFAULT_CAM
 
     def _set_selector(self, frame: QPixmap | None) -> None:
         if self.selector is not None:
@@ -581,7 +586,7 @@ class ReelsPanel(QWidget):
                 self.add_menu.addAction(KIND_NAMES[kind], lambda k=kind: self.add_element(k))
         self.add_button.setEnabled(self.item is not None and not self.add_menu.isEmpty())
         self.remove_button.setEnabled(self.element_list.count() > 0)
-        self.apply_button.setEnabled(self.item is not None and len(self.cuts) > 1)
+        self.apply_button.setEnabled(self.item is not None and len(self.reels) > 1)
 
     def current_kind(self) -> str | None:
         item = self.element_list.currentItem()
@@ -622,8 +627,7 @@ class ReelsPanel(QWidget):
         if self.item is None:
             return
         mine, template = self._edits(), self.template
-        for cut in self.cuts:
-            k = reel_elements.key(*cut)
+        for k in self.reels:
             if k == self._key():
                 continue
             other = self.edits.get(k, ReelEdits())
@@ -724,28 +728,38 @@ class ReelsPanel(QWidget):
 
     # -- per-reel data
 
+    @property
+    def edits(self) -> dict[str, ReelEdits]:
+        """Every listed reel's edits, by reel id."""
+        return {k: reel.edits for k, reel in self.reels.items()}
+
     def _edits(self) -> ReelEdits:
         return self.edits.get(self._key(), ReelEdits())
 
     def _key(self) -> str:
-        return reel_elements.key(self.item["start"], self.item["end"])
+        return self.item["id"]
 
     def _store(self, edits: ReelEdits) -> None:
         self._put(self._key(), edits)
 
     def _put(self, key: str, edits: ReelEdits, save: bool = True) -> None:
-        if reel_elements.is_blank(edits):
-            self.edits.pop(key, None)
-        else:
-            self.edits[key] = edits
+        reel = self.reels.get(key)
+        if reel is None:
+            return
+        reel.edits = edits
+        reel.edited_at = datetime.now().isoformat(timespec="seconds")
+        self._unsaved.add(key)
         if save:
             self._save()
 
     def _save(self) -> None:
-        try:
-            reel_elements.save_edits(self.recording, self.edits)
-        except OSError:
-            pass            # the recording's folder is read-only: the edits last for this session
+        """Each changed reel's edits into its own reel.json."""
+        for key in list(self._unsaved):
+            try:
+                self.reels[key].save()
+            except (OSError, KeyError):
+                pass            # a read-only folder: the edits last for this session
+            self._unsaved.discard(key)
 
     def teaser_span(self) -> tuple[float, float] | None:
         """The teaser of the selected reel in recording seconds, None without the element."""
@@ -767,7 +781,7 @@ class ReelsPanel(QWidget):
         if final:
             self._store(edits)
         else:
-            self.edits[self._key()] = edits
+            self._put(self._key(), edits, save=False)
         self._show_teaser()
         if final:
             self.reel_changed.emit()
@@ -849,7 +863,7 @@ class ReelsPanel(QWidget):
 
     def reload(self) -> None:
         """The game's styles are read again; the list and the forms show the selected reel's elements."""
-        self.styles = reel_elements.game_styles(self.prefs, self.prefs.get("app/game"))
+        self.styles = reel_elements.game_styles(self.prefs, self.game or self.prefs.get("app/game"))
         self._show_elements()
         if self.selector is not None:            # the game may have changed: so may its webcam
             self.selector.rect_n = self._cam_rect()
@@ -863,26 +877,53 @@ class ReelsPanel(QWidget):
         kept = self.current_kind()
         self._refresh_elements(kept if kept and self.has(kept) else None)     # keep the element being edited
 
-    def set_recording(self, path) -> None:
-        """The recording being cut (its frame, its sidecar edits); the game's styles are read again."""
-        if path != self.recording:
-            self.recording = path
-            self.edits = reel_elements.load_edits(path) if path else {}
-            self._set_selector(grab_frame(path) if path else None)
-        self.reload()
+    def set_reels(self, reels) -> None:
+        """The reels of the tab's list (cuts.ReelCut): "Apply to all reels" reaches them, edits go to their folders."""
+        self.reels = {reel.id: reel for reel in reels}
+        self._unsaved = set()
+        if self.reel is not None and self.reel.id not in self.reels:
+            self.set_reel(None)
 
-    def set_reel(self, item: dict | None) -> None:
-        """The reel selected in the list (item as ShortsStep._item makes it), None for no reel."""
-        self.item = item
+    def show_framing(self) -> None:
+        """The framing in the prefs (the selected reel's own, put there by the tab) in the controls, quietly."""
+        prefs = self.prefs
+        for widget, value in ((self.zoom, prefs.get("framing/zoom")), (self.offset, prefs.get("framing/offset_y")),
+                              (self.opacity, prefs.get("framing/opacity")), (self.blur, prefs.get("framing/blur"))):
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
+        self.mode.blockSignals(True)
+        self.mode.setCurrentIndex(max(0, self.mode.findData(prefs.get("framing/mode"))))
+        self.mode.blockSignals(False)
+        self._enable_framing()
+        if self.selector is not None:
+            self.selector.rect_n = self._cam_rect()
+            self.selector.update()
+            self._show_cam_spins()
+
+    def set_reel(self, reel) -> None:
+        """The reel selected in the list (a cuts.ReelCut), None for no reel."""
+        self.reel = reel
+        self.item = reel.item() if reel is not None else None
+        if reel is not None and reel.id not in self.reels:
+            self.reels[reel.id] = reel
+        self.game = reel.game if reel is not None else None
+        self.styles = reel_elements.game_styles(self.prefs, self.game or self.prefs.get("app/game"))
         for widget in (self.teaser_group, self.title_group):
-            widget.setEnabled(item is not None)
+            widget.setEnabled(reel is not None)
         self._show_elements()
-        if item is None:
+        if reel is None:
             return
-        if self.selector is not None and self.recording:      # the webcam picture is this reel's own frame
-            frame = grab_frame(self.recording, (item["start"] + item["end"]) / 2)
-            if frame is not None and not frame.isNull():
+        # the webcam picture is this reel's own frame, from its preview
+        frame = grab_frame(reel.preview_file, (reel.start + reel.end) / 2 - reel.preview_offset)
+        if frame is not None and not frame.isNull():
+            if self.selector is None or self.source_size != (frame.width(), frame.height()):
+                self._set_selector(frame)
+            else:
                 self.selector.set_frame(frame)
+                self.selector.rect_n = self._cam_rect()
+                self.selector.update()
+                self._show_cam_spins()
         self._show_teaser()
-        self.title_edit.setPlaceholderText(item["title"])
+        self.title_edit.setPlaceholderText(self.item["title"])
         self.title_edit.setText(self._edits().title or "")

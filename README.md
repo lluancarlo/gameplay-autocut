@@ -10,206 +10,188 @@
 
 ---
 
-Gameplay AutoCut finds the best moments of a gameplay recording and turns the ones
-you pick into **1080×1920 vertical shorts** for YouTube Shorts, TikTok and Reels.
-It runs on Windows, on your own PC, and is tuned for **GTA 6**; **WarDogs** is supported too.
+Gameplay AutoCut finds the best moments of a gameplay recording and turns the ones you pick into
+**1080×1920 vertical shorts** for YouTube Shorts, TikTok and Reels. It runs on Windows, is tuned for
+**GTA 6**, and supports **WarDogs**.
 
 ![The Channel section's Report page: view totals, the coach's advice and a table of videos](docs/channel-tab.png)
 ![The Creation section's Analyze page: drop a recording, pick the game and find clips](docs/creation-tab.png)
 
 ## Download
 
-Get `GameplayAutoCut.zip` from the [latest release](https://github.com/lluancarlo/gameplay-autocut/releases/latest),
-extract it to a folder and run `GameplayAutoCut.exe`. No installer, no Python, no ffmpeg; the first
-analysis downloads the AI models (~5 GB). The `.exe` is unsigned, so Windows SmartScreen warns on the
-first launch: the release page lists SHA-256 checksums and how to verify the download. To update,
-keep your `cache\` folder and put it beside the new `.exe`.
+1. Get `GameplayAutoCut.zip` from the [latest release](https://github.com/lluancarlo/gameplay-autocut/releases/latest).
+2. Extract it and run `GameplayAutoCut.exe`. No installer, Python or ffmpeg needed.
+3. The first analysis downloads the AI models (~5 GB).
+
+The `.exe` is unsigned, so SmartScreen warns on first launch; the release page lists SHA-256 checksums
+to verify it. To update, move your `cache\` folder next to the new `.exe`.
 
 ## How it works
 
-The window has two sections. **Creation** takes a recording to finished reels, step by step;
-**Channel** posts them and shows how they do. The app starts on Channel.
+The window has three sections: **Channel** posts reels and shows how they do, **Creation** finds and
+cuts the clips of a recording, **Edit** turns the cuts into finished reels. The app opens on Channel.
 
 ### Creation
 
-1. **Analyze**: choose or drop a recording, or reopen a recent one (it plays right there),
-   pick the game (GTA 6, WarDogs or Other game), then **Find clips** (the language of the titles and the minimum AI score, 0–10, are in
-   Settings). Gameplay AutoCut listens to the
-   audio, looks at the picture 10 times a second and reads text on screen; a local
-   AI then watches every candidate and scores it 0–10, with a title and a
-   description. Everything scored at least the minimum is kept.
-2. **AI Moments**: watch each clip. A timeline of the whole recording runs across the
-   window: clips in yellow, menus in dark grey, the score and the waveform below.
-   Selecting a clip zooms to it; Ctrl + wheel zooms anywhere in the page. Play, 2×
-   forward and back, and frame-by-frame buttons sit under it. Right-click a clip,
-   **Edit cut** (it turns green), move its start and end (±0.5 s, at the playhead,
-   or by dragging its edges), then Save.
-3. **Select**: every clip in a sortable table (score, AI score, title, description,
-   the AI's reason, what was detected, length…) with a preview player. Filter by AI score
-   or kind, and check the ones that become reels; they turn yellow everywhere.
-4. **Create**: watch each reel as it will come out — a live 9:16 player with
-   the framing (blurred bars, or webcam on top of the gameplay), the teaser and the menu jumps,
-   with play/pause, ±1 s, frame steps and a scrub bar. Each reel can have subtitles (your voice +
-   the game's dialogue), a title on screen and a teaser that opens with the best second.
-   Then generate them all or just the one you are watching. A rendered reel plays
-   in the same player ("Rendered reel"). The reel is the cut you set in
-   step 2 (AI Moments), with menus (pause, map) taken out. The
-   sound is levelled for the platforms, and the game ducks under your mic when the mic has its own
-   audio track. A `_titles.txt` is written
-   next to them, with titles and descriptions ready to paste, and the reels join the list in Upload.
+1. **Analyze**: choose, drop or reopen a recording (it plays there), pick the game (GTA 6, WarDogs or
+   Other game) and press **Find clips**. The app listens to the audio, looks at the picture 10 times a
+   second and reads on-screen text. A local AI then scores each candidate 0–10 and writes a title and
+   description. Clips at or above the minimum score are kept.
+2. **Moments**: watch each clip on a timeline of the whole recording (clips yellow, menus dark grey,
+   score and waveform below). Ctrl + wheel zooms. Play, 2× forward/back and frame-step buttons sit under
+   it. Right-click a clip → **Edit cut** to move its start and end (±0.5 s, to the playhead, or by
+   dragging), then Save.
+3. **Select**: a sortable table of every clip (status, scores, detections, start, length, menus) with
+   a preview. Tick clips and **Generate cut**: each is copied out of the recording (seconds, no
+   re-encode) and becomes a reel. Cut clips have their own colour and a **Status**. If you change a
+   cut in Moments afterwards, it shows **Changed** and a **Regenerate cut** button; its edits are
+   kept. **Remove cut** (one or many, also on right-click) deletes the cut and keeps the edits.
+
+### Edit
+
+Every reel with a cut, of every recording, grouped by recording. It plays a light 1080p copy of
+the cut, so even a 4K HDR recording plays smoothly, and it works without the original recording.
+
+- A live 9:16 preview of each reel: framing (blurred bars, or webcam above gameplay), teaser and
+  menu jumps, with playback controls and a scrub bar.
+- Framing is per reel; a new reel starts from the last one you set. Add subtitles (your voice + game
+  dialogue), an on-screen title and a teaser that opens with the best second.
+- **Generate** renders every reel not rendered yet, or changed since (🔄); **Render this reel** does
+  one. Menus are cut out, audio is levelled, and the game ducks under your mic when the mic has its
+  own track. A `_titles.txt` with titles and descriptions is written, and the reels join Upload.
 
 ### Channel
 
-- **Report**: always open. Press **Refresh** to see the numbers of every public video on your channel
-  for the last 7, 28 or 90 days or all time, see where viewers leave each one, and export a CSV
-  (see [Channel reports](#channel-reports)).
-- **Upload**: one list of the reels still to upload and every video on your channel. It plays a
-  reel exactly as it will be sent; its title, description, day and hour are edited in one box
-  (Save / Discard), and the ticked reels are uploaded to your channel, one a day by default
-  (see [Upload to YouTube](#upload-to-youtube)). When **Generate** finishes, the app goes there by itself.
+- **Report**: your channel's numbers for 7, 28, 90 days or all time, retention per video and CSV
+  export. See [Channel reports](#channel-reports).
+- **Upload**: reels to upload plus every video on your channel. Preview a reel, edit its title,
+  description and date, and upload the ticked ones (one a day by default). Right-click → **Edit**
+  opens a reel in Edit as you left it (not once it is uploaded). See
+  [Upload to YouTube](#upload-to-youtube). The app opens it when **Generate** finishes.
 
-**Settings** (the gear at the bottom left, or Ctrl+,) holds what you set once: the language (Auto-Detect, English, Italian or
-Portuguese) and minimum AI score, the YouTube account (client file, Connect, Sign out), and how titles and
-descriptions are posted, per game (**Youtube posts**: title pattern, prefix, tags, description, capitals). **Exit** in the same menu (Ctrl+Q) quits.
+**Settings** (gear at bottom left, Ctrl+,): language (Auto-Detect, English, Italian, Portuguese),
+minimum AI score, YouTube account, and per-game **Youtube posts** (title pattern, prefix, tags,
+description, capitals). **Exit** (Ctrl+Q) is in the same menu.
 
-Your voice is detected automatically, whether it is on its own audio track or
-mixed with the game. Say **"clipar agora"** while playing and the moment you just
-played becomes a clip, scored by the AI like the rest.
+**Voice**: detected whether it is on its own track or mixed with the game. Say **"clipar agora"**
+while playing and the moment becomes a clip.
 
-**Menus are cut out.** For GTA 6 and WarDogs, menu screens are detected and taken out before
-the best moments are found, so a quick map check in the middle of a chase no longer splits it
-in two. They are cut out of the shorts too, exactly at their edges. In GTA 6 those are the pause
-menus, the map, settings, loading and save screens; the HUD, the weapon wheel, the phone, shops
-and minigames are gameplay and stay. In WarDogs they are the map, scoreboard, death and round-end
-screens; its facecam area is also ignored when reading on-screen text, and the AI review knows what
-is fun in a shooter. With **Other game**, menus only lower the score.
+**Menus are cut out** (GTA 6 and WarDogs) before moments are found, so a quick map check doesn't split
+a chase, and they are cut from the shorts too.
+- GTA 6: pause, map, settings, loading and save screens. HUD, weapon wheel, phone, shops and minigames
+  stay.
+- WarDogs: map, scoreboard, death and round-end screens. Its facecam is ignored when reading text, and
+  the AI knows what is fun in a shooter.
+- Other game: menus only lower the score.
 
 ## Where your files are
 
-Everything the app makes is in the `cache\` folder beside the `.exe`: preferences, AI models,
-the YouTube sign-in, logs, and one folder per recording (`cache\videos\<name>-<id>\`) with its
-analysis, cuts and finished reels. Your recordings stay where they are. **Delete `cache\` and
-the app is new again** (models download again, finished reels are gone, and it no longer knows
-what it uploaded). **Clear cache** (under the gear) does it for you; **Remove…** in Analyze forgets one
-recording. A recording that is renamed or moved is still recognized.
+Everything the app makes lives in `cache\` next to the `.exe`: settings, AI models, YouTube sign-in,
+logs, and one folder per recording (`cache\videos\<name>-<id>\`) with its analysis and its reels.
+Your recordings are never moved, and a renamed or moved recording is still recognized.
+
+Each reel has a folder of its own, `reels\<id>\` (the id is where the clip peaks plus 4 characters,
+like `45m10s-7f3a`):
+
+| File | What it is |
+|---|---|
+| `reel.json` | the reel's cut, teaser, title, subtitles, styles and framing |
+| `2_cut.<ext>` | the clip copied out of the recording, full quality |
+| `3_preview.mkv` | the same at 1080p SDR, at most 60 fps: what Edit plays and usually renders from |
+| `4_final.mp4` | the finished reel, what Upload posts |
+
+Reels made by an older version are moved into this layout when their recording is opened.
+
+- **Delete `cache\`** (or **Clear cache** under the gear) to reset the app: models download again and
+  reels and upload history are lost.
+- **Remove…** in Analyze forgets one recording.
 
 ## Upload to YouTube
 
-Upload keeps one list for you (`cache\channel\uploads.json`), so there is no file to open:
+Upload keeps one list (`cache\channel\uploads.json`), newest day first:
 
-Everything is in one list, the most recent day first:
+- **Reels not uploaded yet**: Status is empty or says what blocks it. Untick to leave one for later,
+  or **Remove from list** (the file is kept).
+- **Your channel's videos**, including ones posted from phone or Studio: **Scheduled**, **Public**,
+  **Unlisted**, **Private** or **Removed**. Videos not on this PC show a thumbnail and **Watch on
+  YouTube**.
 
-- **Reels you have not uploaded.** Their Status is empty, or says what stands in the way. Untick
-  one to leave it for later, or **Remove from list** (the video file is kept).
-- **The videos of your channel**, also those posted from your phone or Studio: **Scheduled**,
-  **Public**, **Unlisted**, **Private** or **Removed**. One with no file on this PC shows its
-  thumbnail and **Watch on YouTube**, which opens it in your browser.
+The channel is read when you connect, first open Upload, or press **Refresh** (then both Refresh
+buttons wait 30 s, for YouTube's limits). Besides model downloads, the app only goes online for YouTube.
 
-The channel is read when you connect, when you first open Upload and when you press **Refresh**.
-Apart from downloading its models, the app goes online only for YouTube: when you connect, and on
-the Channel pages.
-After a **Refresh**, both Refresh buttons count down 30 seconds
-before they can be used again, to stay within YouTube's limits.
+**One-time setup** (your own free Google Cloud project, so nothing passes through anyone else):
 
-**One-time setup.** The app talks to YouTube through your own free Google Cloud
-project, so nothing goes through anyone else's servers:
-
-1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and
-   enable **YouTube Data API v3** and **YouTube Analytics API**.
-2. Set up the **OAuth consent screen** (Google Auth Platform): user type **External**,
-   publishing status **Testing**, and add your own Google account as a **test user**.
-   Under **Data Access**, add the scope `https://www.googleapis.com/auth/yt-analytics.readonly`.
-3. Create an OAuth client of type **Desktop app** and download its `client_secret.json`.
-4. In **Settings**, choose that file, then **Connect** and sign in in the browser.
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable
+   **YouTube Data API v3** and **YouTube Analytics API**.
+2. Set up the **OAuth consent screen**: **External**, status **Testing**, your Google account as a
+   **test user**. Under **Data Access**, add `https://www.googleapis.com/auth/yt-analytics.readonly`.
+3. Create an OAuth client of type **Desktop app** and download `client_secret.json`.
+4. In **Settings**, choose that file, then **Connect**.
 
 Both files are kept in `cache\account\`. Never share or commit them.
 
-**Good to know.**
+**Good to know**
 
-- While the project is in Testing, Google ends the sign-in after **7 days**. Press
-  **Reconnect** when the page asks.
-- Since November 2026 YouTube no longer keeps uploads from unaudited API projects
-  private, so scheduled shorts go public on their date without the
-  [YouTube API audit form](https://support.google.com/youtube/contact/yt_api_form).
-  If one ever stays private, that form is the fix.
-- Uploads have their own daily quota (100 a day by default), far more than one short
-  a day needs. It resets at midnight Pacific time.
-- The API cannot set the **game title** (the game shown under a Gaming video): set it
-  in YouTube Studio.
-- **Settings → Youtube posts** is set per game. A title is posted as its **title pattern**, by default
-  `$PREFIX $TITLE $TAGS`: the prefix (`GTA6`, `WARDOGS`), the title typed in Upload (in capitals
-  unless you turn that off), then as many
-  hashtags from the tags as fit in 100 characters. Upload shows the result under the title, and uses
-  the settings of the game each reel was made from.
-- The **description** there is what every reel of that game starts with in Upload (empty: it starts
-  empty). It applies to reels generated afterwards.
-- The starting tags and prefixes, category, publish time and the made-for-kids and altered-content
-  answers live in `config/youtube.json` (in the built app, `_internal\config\youtube.json`).
+- In Testing, Google ends the sign-in after **7 days**: press **Reconnect**.
+- Since November 2026, scheduled shorts go public on their date without the API audit. If one stays
+  private, use the [YouTube API audit form](https://support.google.com/youtube/contact/yt_api_form).
+- Upload quota is 100 a day by default, resetting at midnight Pacific.
+- The API can't set the **game title**: set it in YouTube Studio.
+- Titles follow the game's **title pattern**, by default `$PREFIX $TITLE $TAGS`: prefix (`GTA6`,
+  `WARDOGS`), your title (in capitals unless turned off), then hashtags that fit in 100 characters.
+  Upload shows the result.
+- The game's **description** setting is how new reels' descriptions start.
+- Default tags, prefixes, category, publish time, made-for-kids and altered-content answers are in
+  `config/youtube.json` (built app: `_internal\config\youtube.json`).
 
 ## Channel reports
 
-Each period keeps the numbers read of it: switching period shows them again without asking YouTube
-(the line above the tiles says when they were read), and **Refresh** reads the period shown. You get
-totals and a table of
-every public video on your channel, filtered by **All videos**, **Shorts** or **Long videos**, and by
-game (**All games**, or the `[GAME]` tag a title starts with; titles without one are "Untagged").
-With one game picked, the tiles add up its videos with full numbers: YouTube has no totals by game.
-Scheduled, private and unlisted videos are left out (the line under the table counts them; Upload
-lists them).
-A video published inside the period that YouTube's reports do not have yet (they run 2–3 days
-behind) shows its live views and comments, as in Studio; its other columns show — until the reports
-catch up, and the coach leaves it out until then.
-The ★ columns are the ones worth improving: how many stayed, average percentage viewed,
-likes and subscribers per 1,000 engaged views. "Stayed" is engaged views ÷ views, a rough
-stand-in for Studio's "Stayed to watch", which the API does not provide. YouTube's numbers
-run 2–3 days behind.
+- **Refresh** reads the shown period; switching period reuses saved numbers (the line above the tiles
+  says when they were read).
+- Filter by **All videos**, **Shorts** or **Long videos**, and by game (the `[GAME]` tag a title starts
+  with, or "Untagged"). With one game picked, the tiles total its videos.
+- Only public videos are counted; scheduled, private and unlisted are listed in Upload.
+- YouTube's reports run 2–3 days behind. Until they catch up, a new video shows only its live views
+  and comments (other columns show —), and the coach skips it.
+- ★ columns are the ones worth improving: stayed (engaged views ÷ views, a rough stand-in for Studio's
+  "Stayed to watch"), average percentage viewed, and likes and subscribers per 1,000 engaged views.
+- Select a video to see its **retention**: share still watching at each moment (over 100% = replays),
+  compared with similar-length videos, with the biggest drop marked. Click the chart to open YouTube at
+  that second. Videos with few views may have no curve.
 
-Select a video to see its **retention** in the selected period: the share still watching at each
-moment (over 100% means replays), how that compares with videos of similar length, and the biggest
-drop. Click the chart to open YouTube at that second. YouTube may give no curve for a video with few views.
+**The coach** says what to work on next, from your newest Shorts of the selected game.
 
-The **coach** card says what to work on next, from your newest Shorts of the game picked at the top
-(or of all games). It runs only when you press **Analyze**: choose how many videos (5 to 20, 10 by
-default). It takes the public
-Shorts with 30 views or more, needs 5 of them, and uses the numbers of the period selected at the
-top. It shows:
-
-- what to fix, and four scores against their targets (stayed, average viewed, likes and
-  subscribers per 1,000), with the one in focus marked;
-- **Do next** and **Why**, and how the score moved since the report before;
-- **Based on**: how many videos, their dates, the period, and what the AI read.
-
-The videos in the report are purple in the table, and its **Coach** column says Best, Weakest or
-Analyzed. The coach follows the filters: it is shown with **Shorts** selected, and each period, game
-and number of videos keeps its own report (with when it was last analyzed), so going back to one shows
-it again. A **Refresh** brings new numbers, so the report of the period is cleared: press **Analyze**
-again. The
-targets and texts are in `config/coach.json` (in the built app, `_internal\config\coach.json`).
-
-The two sentences come from the app's own local AI (the clip review model, offline). It compares
-your best and weakest videos using what YouTube publishes about them: titles, descriptions,
-hashtags, length, publish day and hour, numbers, retention and where the views came from. It never
-sees a video or hears its audio, so it can say where people leave but not what was on screen, and
-it can be wrong. Without the model you still get the scores and a standard tip. If Refresh says the
-sign-in does not include reports, press **Reconnect** in Settings.
+- Press **Analyze** and choose 5–20 videos (default 10). It needs at least 5 public Shorts with 30+
+  views, and uses the selected period.
+- It shows what to fix, four scores against targets (stayed, average viewed, likes and subscribers per
+  1,000), **Do next**, **Why**, the change since the last report, and **Based on** (videos, dates,
+  period, what the AI read).
+- Analyzed videos are purple in the table; the **Coach** column says Best, Weakest or Analyzed.
+- Each period, game and video count keeps its own report. **Refresh** clears the period's report.
+- The advice comes from the local review AI, offline. It uses only YouTube's data (titles,
+  descriptions, hashtags, length, publish time, numbers, retention, traffic sources), never the video
+  itself, so it can say where viewers leave but not why on screen, and it can be wrong. Without the
+  model you still get scores and a standard tip.
+- Targets and texts are in `config/coach.json` (built app: `_internal\config\coach.json`). If Refresh
+  says reports aren't included in the sign-in, press **Reconnect**.
 
 ## Storage
 
-Everything the app makes is in its `cache` folder. So that it does not grow for ever, when the app
-starts it removes:
+On start, the app cleans its `cache`:
 
-- the picture and sound index of a recording not used for 30 days (analyzing it again makes it
-  anew, which takes longer; cuts and AI reviews stay)
-- reels that YouTube has shown as public for 14 days (Upload then shows their thumbnail)
-- analyses left by an older version, and half-downloaded files
+- picture and sound indexes unused for 30 days (cuts and AI reviews stay; re-analysis is slower)
+- finished reels public on YouTube for 14 days (Upload shows their thumbnail)
+- analyses from older versions and half-downloaded files
 
-Over the limit for recordings (2 GB), younger indexes go too, the oldest first. Reels not yet
-public, your cuts, settings, sign-in and list of uploads are never removed. **Settings > Storage**
-shows what is used, sets the limit or turns the clean-up off, and has **Clean now**.
+Over the recordings limit (2 GB), newer indexes go too, oldest first. The reels' folders (about
+250–300 MB a reel with their cut and preview) do not count towards it: only **Clear cache** or
+**Remove…** deletes them. Unpublished reels, cuts, settings, sign-in and upload list are never removed.
+**Settings > Storage** shows usage (reels on their own line), sets the limit, turns cleanup off, and
+has **Clean now**.
 
 ## Run from source
 
-Python 3.12, NVIDIA or other DirectX 12 GPU recommended.
+Python 3.12; an NVIDIA or other DirectX 12 GPU is recommended.
 
 ```
 python -m venv .venv
@@ -222,8 +204,8 @@ pip install -r requirements-cuda.txt     # optional: Whisper on an NVIDIA GPU
 python GameplayAutoCut.py
 ```
 
-The first analysis downloads the models (~5 GB) into `cache\`. A
-recording that was analysed before opens almost instantly.
+The first analysis downloads the models (~5 GB) into `cache\`. Re-opening an analysed recording is
+almost instant.
 
 ## Build the .exe
 
@@ -232,8 +214,7 @@ python tools\build.py                     # -> publish\, keeping its cache\
 publish\GameplayAutoCut.exe --self-test   # checks the bundle; writes cache\self-test.json
 ```
 
-The app is portable: everything it makes is in `cache\`, next to the `.exe`. Delete the
-app's folder and nothing is left behind.
+The app is portable: delete its folder and nothing is left behind.
 
 ## What's inside
 
@@ -244,12 +225,12 @@ app's folder and nothing is left behind.
 | CED (sherpa-onnx) | sounds: gunfire, engines, sirens, crashes, shouts |
 | SigLIP 2 (ONNX Runtime, DirectML) | what the picture shows; menus, maps and pause screens |
 | RapidOCR | text on screen ("A polícia está procurando você", subtitles…) |
-| Qwen3-VL-4B (llama.cpp) | the AI review of the best moments, and the wording of the coach's suggestion |
+| Qwen3-VL-4B (llama.cpp) | the AI review of the best moments, and the coach's advice |
 | PySide6, QtAwesome | the window and its icons |
 | google-auth-oauthlib | signing in to YouTube and uploading |
 
-Tuning lives in `config/moments.json` and `config/shorts.json`; the game packs in `config/games/<id>/game.json` (add your own in `cache/games/<id>/`). The design notes
-are in [`docs/ai-highlights/`](docs/ai-highlights/).
+Tuning: `config/moments.json` and `config/shorts.json`. Game packs: `config/games/<id>/game.json` (add
+your own in `cache/games/<id>/`). Design notes: [`docs/ai-highlights/`](docs/ai-highlights/).
 
 ## Command line
 

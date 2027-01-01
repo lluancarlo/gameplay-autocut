@@ -16,12 +16,12 @@ from pathlib import Path
 from PySide6.QtCore import QCoreApplication, QDate, Qt, QTime, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDateEdit, QFileDialog, QFormLayout, QHBoxLayout,
+    QAbstractItemView, QDateEdit, QFileDialog, QFormLayout, QHBoxLayout, QMenu,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget,
     QTableWidget, QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
 )
 
-from . import games, library, theme, thumbnails, video_io, youtube
+from . import cuts, games, library, theme, thumbnails, video_io, youtube
 from .gui import APP_NAME
 from .online_video import OnlineVideo
 from .reel_player import ReelPlayer
@@ -50,6 +50,7 @@ class UploadTab(Step):
 
     uploaded = Signal(int, object)      # (row, YouTube's video resource), sent from the worker thread
     account_changed = Signal(str)       # the account line, for the Settings dialog
+    edit_requested = Signal(str)        # "Edit" on a reel: its id (cuts.py), to open in Edit
 
     def __init__(self, prefs: Prefs, cooldown: Cooldown | None = None) -> None:
         super().__init__()
@@ -127,6 +128,8 @@ class UploadTab(Step):
                               "Videos with no status are not uploaded yet.")
         self.table.currentCellChanged.connect(self._cell_changed)
         self.table.itemChanged.connect(self._item_changed)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
         right.addWidget(self.table, 1)
 
         # -- the short picked in the table: its properties, kept or dropped together with Save / Discard
@@ -535,13 +538,46 @@ class UploadTab(Step):
     def _short(self, row: int) -> youtube.Short | None:
         return self.rows[row] if 0 <= row < len(self.rows) else None
 
+    def edit_state(self, short: youtube.Short | None) -> tuple[str | None, str]:
+        """(the reel id Edit opens, or None when it cannot; why not)."""
+        if short is None:
+            return None, ""
+        if short.uploaded:
+            return None, "Already uploaded to YouTube: it can no longer be edited"
+        file = self.videos.file(short)
+        reel = cuts.for_file(file) if file is not None else None
+        if reel is None:
+            return None, "Made by an older version: open its recording in Creation to bring it into Edit"
+        if not reel.has_cut():
+            return None, "Its cut is not made: generate it in Creation › 3 Select"
+        return reel.id, ""
+
+    def _menu(self, pos) -> None:
+        row = self.table.rowAt(pos.y())
+        short = self._short(row)
+        if short is None:
+            return
+        reel_id, why = self.edit_state(short)
+        menu = QMenu(self)
+        action = menu.addAction("Edit", lambda: self._edit(row, reel_id))
+        action.setEnabled(reel_id is not None and not self.runner.busy())
+        if why:
+            action.setText(f"Edit  ({why})")
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _edit(self, row: int, reel_id: str | None) -> None:
+        if reel_id is not None and self._settle_draft(row):
+            self.player.clear("Opened in Edit")       # its file is about to be rendered again
+            self.edit_requested.emit(reel_id)
+
     def _show_short(self, row: int) -> None:
         short = self._short(row)
         if short is None:
             return
         filling, self._filling = self._filling, True
         file = self.videos.file(short)
-        self.table.item(row, FILE).setText(file.name if file else "—")
+        # a reel's finished file is 4_final.mp4 in a folder named after it: that name says which reel
+        self.table.item(row, FILE).setText((file.parent.name if file.name == cuts.FINAL else file.name) if file else "—")
         self.table.item(row, FILE).setToolTip(str(file) if file else "Only on YouTube")
         self.table.item(row, TITLE).setText(short.title)
         self.table.item(row, TITLE).setToolTip(short.title)

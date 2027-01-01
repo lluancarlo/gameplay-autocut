@@ -101,8 +101,12 @@ def _audio_graph(i: int, tracks: int, voice: int | None, cfg: dict) -> str:
 
 
 def render(source: Path, dest: Path, short: Short, settings: shorts.Settings, info: video_io.VideoInfo, *,
-           mode: str = "bars", audio_tracks: int = 1, progress=None, cancel: video_io.Canceller | None = None) -> str:
-    """Encode `short` to `dest`. Returns the video encoder used."""
+           mode: str = "bars", audio_tracks: int = 1, progress=None, cancel: video_io.Canceller | None = None,
+           offset: float = 0.0) -> str:
+    """Encode `short` to `dest`. Returns the video encoder used.
+
+    `offset`: the recording second that second 0 of `source` stands for (a reel's own cut of the
+    recording, cuts.py); the short's times are recording seconds either way."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     codec, options = video_io._encoder()
     acfg = audio_settings()
@@ -114,7 +118,7 @@ def render(source: Path, dest: Path, short: Short, settings: shorts.Settings, in
 
     args = [video_io.ffmpeg_exe(), "-y", "-loglevel", "error"]
     for start, length in pieces:
-        args += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(source)]
+        args += ["-ss", f"{max(0.0, start - offset):.3f}", "-t", f"{length:.3f}", "-i", str(source)]
 
     graph, layout = [], shorts.plan(info, settings)
     for i, (_start, length) in enumerate(pieces):

@@ -401,7 +401,7 @@ def make_shorts(
     reel_elements.key(start, end); a reel with none there has no elements.
 
     `menus` ([start, end) seconds the analysis took out as menus) are always cut, exactly at their edges;
-    nothing else is: the clip's bounds, as set in AI Moments, are what the short keeps. voice_track is the player's own microphone track, which the game ducks under."""
+    nothing else is: the clip's bounds, as set in Moments, are what the short keeps. voice_track is the player's own microphone track, which the game ducks under."""
     from . import captions as caption_files, composer, library, title_art
     from .moments import audio
 
@@ -461,7 +461,7 @@ def plan_pieces(item: dict) -> tuple[float, list[tuple[float, float]]]:
     start, end = item["start"], item["end"]
     gameplay = subtract(start, end, item.get("menus") or []) or [(start, end)]
     best = item.get("best_at") or item.get("peak") or (start + end) / 2
-    best = min(max(best, start + 0.75), end - 0.75)   # bounds may have been moved in AI Moments
+    best = min(max(best, start + 0.75), end - 0.75)   # bounds may have been moved in Moments
     return _onto(best, gameplay), gameplay
 
 

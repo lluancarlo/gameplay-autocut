@@ -2,10 +2,10 @@
 
     video.json   the recording's path, name, game, when it was last used
     analysis/    what listening and looking found, and the thumbnails
-    clips.json   cuts changed in AI Moments and clips selected in Select
-    reels.json   teaser, captions and title of each reel (Create)
-    captions/    the overlays burned into the reels
-    reels/       the finished videos, their _shorts.json and _titles.txt
+    clips.json   cuts changed in Moments
+    reels.json   an older build's teaser, captions and title of each reel (now in each reel's reel.json)
+    reels/<id>/  one folder per reel: its recipe, its cut, its preview and the finished reel (cuts.py)
+    reels/       also <stem>_titles.txt, and an older build's finished videos until they are moved
 
 The id comes from the file's size and a sample of its content, so a recording that is renamed or moved
 keeps its work. There is no index: the folders are the list, and deleting one forgets that recording.
@@ -95,7 +95,7 @@ def reel_folders() -> list[Path]:
     return [f / "reels" for f in videos_dir().iterdir() if (f / "reels").is_dir()] if videos_dir().is_dir() else []
 
 
-# -- cuts and selections (AI Moments and Select), keyed by the moment's peak second --------------------------
+# -- cuts and selections (Moments and Select), keyed by the moment's peak second --------------------------
 
 
 def load_clips(recording: Path) -> dict[str, dict]:

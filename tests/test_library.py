@@ -32,15 +32,26 @@ def test_cuts_and_selection_come_back(tmp_path):
     pytest.importorskip("PySide6")
     from src.steps import Session
 
-    moments = [SimpleNamespace(start=10.0, end=20.0, peak=15.0), SimpleNamespace(start=40.0, end=50.0, peak=45.0)]
-    analysis = SimpleNamespace(path=_video(tmp_path / "game.mp4"), moments=moments)
+    from src import cuts
+
+    moments = [SimpleNamespace(start=10.0, end=20.0, peak=15.0, label="chase", ai=None),
+               SimpleNamespace(start=40.0, end=50.0, peak=45.0, label="crash", ai={"title": "Boom"})]
+    analysis = SimpleNamespace(path=_video(tmp_path / "game.mp4"), moments=moments, menus=[], player_words=[],
+                               game_words=[], voice={}, duration=60.0, game="gta6")
     session = Session()
     session.load(analysis)
     session.set_range(1, 41.0, 52.0)
-    session.set_picked([1], True)
+    reel = cuts.new(analysis.path, analysis, 1, 41.0, 52.0)       # what Select's Generate cut leaves
+    reel.folder.mkdir(parents=True)
+    reel.cut_file.write_bytes(b"\0")
+    reel.preview_file.write_bytes(b"\0")
+    reel.save()
     again = Session()
     again.load(analysis)
     assert again.ranges == [(10.0, 20.0), (41.0, 52.0)] and again.picked == {1}
+    assert again.status(1) == "cut" and again.status(0) == ""
+    again.set_range(1, 40.0, 52.0)                                 # moved in Moments after the cut
+    assert again.status(1) == "changed"
 
 
 def test_removal_waits_for_the_next_start_and_stays_inside_cache(tmp_path):

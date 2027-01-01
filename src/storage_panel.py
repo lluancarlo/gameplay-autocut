@@ -63,7 +63,8 @@ class StoragePanel(theme.Card):
         rules.setToolTip(
             f"Removed: the picture and sound index of recordings unused for {cleanup.INDEX_DAYS} days (sooner over the "
             f"limit), reels public on YouTube for {cleanup.REEL_DAYS} days, older versions' analyses.\n"
-            "Kept: cuts, AI reviews, reels not yet public, your settings, sign-in and recordings.")
+            "Kept: cuts, AI reviews, reels not yet public, your settings, sign-in and recordings. The reels' "
+            "cut and preview videos do not count towards the limit: only Clear cache deletes them.")
         self.body.addWidget(rules)
 
     def _limit_changed(self, value: int) -> None:

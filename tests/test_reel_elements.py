@@ -34,7 +34,7 @@ def test_a_broken_saved_value_falls_back(saved):
 def test_defaults_reproduce_the_old_look():
     assert (CAPTION_DEFAULT.font, CAPTION_DEFAULT.size, CAPTION_DEFAULT.color, CAPTION_DEFAULT.border) == \
         ("Arial Black", 76, "#ffffff", 6)
-    assert (TITLE_DEFAULT.size, TITLE_DEFAULT.y) == (64, 150)
+    assert (TITLE_DEFAULT.size, TITLE_DEFAULT.y, TITLE_DEFAULT.border) == (64, 300, 3)
 
 
 def test_edits_sidecar_round_trip(tmp_path):

@@ -1,9 +1,11 @@
 """What cache/ no longer needs to keep, and deleting it: no Qt here (storage_panel.py shows it).
 
 Only what can be made again, or is on YouTube for good, is ever chosen: the picture and sound index of a
-recording not used for INDEX_DAYS, a reel public on YouTube for REEL_DAYS, the analyses an older build left,
-and half-downloaded files. Over the size limit for recordings, younger indexes go too, the oldest first.
-Cuts, AI reviews, reels not public yet, the video list, the sign-in and the settings are never touched.
+recording not used for INDEX_DAYS, a finished reel public on YouTube for REEL_DAYS, the analyses an older
+build left, and half-downloaded files. Over the size limit for recordings, younger indexes go too, the
+oldest first; the reels' folders (their cuts and previews, cuts.py) do not count towards it and are only
+deleted by Clear cache or Remove. Cuts, AI reviews, reels not public yet, the video list, the sign-in and
+the settings are never touched.
 """
 
 from __future__ import annotations
@@ -41,10 +43,17 @@ def size_of(path: Path) -> int:
 def usage() -> list[tuple[str, int]]:
     """(what, bytes) of cache/, the parts adding up to the whole."""
     root = config.DATA_DIR
+    reels = reels_size()
     parts = [("AI models", size_of(root / "models") + size_of(root / "cuda")),
-             ("recordings", size_of(library.videos_dir())),
+             ("recordings", max(size_of(library.videos_dir()) - reels, 0)),
+             ("reels", reels),
              ("older version", size_of(root / "old-analysis"))]
     return parts + [("other", max(size_of(root) - sum(size for _name, size in parts), 0))]
+
+
+def reels_size() -> int:
+    """The bytes of every recording's reels/ folder: their cuts, previews and finished reels."""
+    return sum(size_of(folder) for folder in library.reel_folders())
 
 
 def _time(stamp: str | None) -> datetime | None:
@@ -84,7 +93,9 @@ def _public_reels(now: datetime, skip: set[Path]) -> list[Item]:
             continue
         file = file.resolve()
         public, sent = _time(short.publish_at or short.uploaded_at), _time(short.uploaded_at)
-        ours = file.parent.name == "reels" and file.parent.parent.parent == root and file.parent.parent not in skip
+        # a reel's 4_final in its own folder (reels/<id>/), or an older build's, straight in reels/
+        reels = file.parent.parent if file.parent.parent.name == "reels" else file.parent
+        ours = reels.name == "reels" and reels.parent.parent == root and reels.parent not in skip
         if (ours and short.uploaded and not short.removed and short.privacy == "public" and public and sent
                 and public <= now - timedelta(days=REEL_DAYS)
                 and datetime.fromtimestamp(file.stat().st_mtime) <= sent + timedelta(minutes=1)):
@@ -103,7 +114,7 @@ def plan(limit_gb: int = LIMIT_GB, open_folders: list[Path] = (), now: datetime 
     chosen = old + _public_reels(now, skip)
 
     if limit_gb:
-        over = size_of(library.videos_dir()) - sum(i.size for i in chosen) - limit_gb * GB
+        over = size_of(library.videos_dir()) - reels_size() - sum(i.size for i in chosen) - limit_gb * GB
         for item in indexes[len(old):]:
             # not what was used today, nor what could not be made again
             source = library.info(_recording(item.path)).get("source", "")

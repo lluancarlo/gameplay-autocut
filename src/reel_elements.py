@@ -32,7 +32,7 @@ class TextStyle:
 
 
 CAPTION_DEFAULT = TextStyle(x=540, y=1620, size=76)
-TITLE_DEFAULT = TextStyle(x=540, y=150, size=64)
+TITLE_DEFAULT = TextStyle(x=540, y=300, size=64, border=3)
 
 
 @dataclass
@@ -91,7 +91,30 @@ def sidecar(recording: Path) -> Path:
     return library.folder(recording) / "reels.json"
 
 
+def edits_from(v) -> ReelEdits:
+    """One reel's edits from what edits_data wrote. Raises on data that is not that."""
+    span = v.get("teaser")
+    fade = v.get("fade_s")
+    els = v.get("elements")
+    own = Template(_style_of(els.get("caption")), _style_of(els.get("title")), bool(els.get("teaser"))) \
+        if isinstance(els, dict) else None
+    return ReelEdits(None if span is None else (float(span[0]), float(span[1])), v.get("title"),
+                     "cut" if v.get("transition") == "cut" else None, None if fade is None else float(fade), own)
+
+
+def edits_data(e: ReelEdits) -> dict:
+    """One reel's edits as JSON data."""
+    return {"teaser": list(e.teaser) if e.teaser else None, "title": e.title,
+            **({"transition": e.transition} if e.transition else {}),
+            **({"fade_s": e.fade_s} if e.fade_s is not None else {}),
+            **({"elements": {"caption": asdict(e.template.caption) if e.template.caption else None,
+                             "title": asdict(e.template.title) if e.template.title else None,
+                             "teaser": bool(e.template.teaser)}} if e.template is not None else {})}
+
+
 def load_edits(recording: Path) -> dict[str, ReelEdits]:
+    """An older build's edits of every reel of a recording (reels.json), keyed key(start, end). Reels now
+    keep theirs in their own folder (cuts.py); this only seeds a new one and moves old reels."""
     try:
         raw = json.loads(sidecar(recording).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -99,14 +122,7 @@ def load_edits(recording: Path) -> dict[str, ReelEdits]:
     edits = {}
     for k, v in (raw.items() if isinstance(raw, dict) else []):
         try:
-            span = v.get("teaser")
-            fade = v.get("fade_s")
-            els = v.get("elements")
-            own = Template(_style_of(els.get("caption")), _style_of(els.get("title")), bool(els.get("teaser"))) \
-                if isinstance(els, dict) else None
-            edits[k] = ReelEdits(None if span is None else (float(span[0]), float(span[1])), v.get("title"),
-                                 "cut" if v.get("transition") == "cut" else None, None if fade is None else float(fade),
-                                 own)
+            edits[k] = edits_from(v)
         except (AttributeError, TypeError, ValueError, IndexError):
             continue
     return edits
@@ -119,13 +135,7 @@ def is_blank(e: ReelEdits) -> bool:
 
 def save_edits(recording: Path, edits: dict[str, ReelEdits]) -> None:
     """Writes the sidecar; edits that say nothing are left out, and no edits at all means no file."""
-    data = {k: {"teaser": list(e.teaser) if e.teaser else None, "title": e.title,
-                **({"transition": e.transition} if e.transition else {}),
-                **({"fade_s": e.fade_s} if e.fade_s is not None else {}),
-                **({"elements": {"caption": asdict(e.template.caption) if e.template.caption else None,
-                                 "title": asdict(e.template.title) if e.template.title else None,
-                                 "teaser": bool(e.template.teaser)}} if e.template is not None else {})}
-            for k, e in edits.items() if not is_blank(e)}
+    data = {k: edits_data(e) for k, e in edits.items() if not is_blank(e)}
     path = sidecar(recording)
     if data:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -8,13 +8,26 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtGui import QPixmap  # noqa: E402
 
-from src import reel_elements, reels_panel  # noqa: E402
+from src import cuts, reel_elements, reels_panel  # noqa: E402
 from src.reel_player import ReelBar, Reel, drag_seconds  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+def _reel(root, reel_id, start, end, peak, title):
+    """A reel's folder with its reel.json (cuts.py), as Select leaves it."""
+    reel = cuts.ReelCut(folder=root / reel_id, id=reel_id, source=str(root / "rec.mp4"), recording="rec",
+                        peak=peak, label="chase", ai={"title": title}, start=start, end=end)
+    reel.save()
+    return reel
+
+
+def _saved(panel, reel_id):
+    """What the reel's own reel.json says now."""
+    return cuts.load(panel.root / reel_id).edits
 
 
 @pytest.fixture()
@@ -25,8 +38,12 @@ def panel(app, tmp_path, monkeypatch):
     monkeypatch.setattr(reels_panel, "grab_frame", lambda path, *a: QPixmap(1920, 1080))
     prefs = steps.Prefs()
     panel = reels_panel.ReelsPanel(prefs)
-    panel.set_recording(tmp_path / "rec.mp4")
-    panel.set_reel({"start": 100.0, "end": 130.0, "peak": 120.0, "best_at": None, "menus": [], "title": "Big jump"})
+    panel.root = tmp_path
+    panel.a = _reel(tmp_path, "a", 100.0, 130.0, 120.0, "Big jump")
+    panel.b = _reel(tmp_path, "b", 200.0, 230.0, 220.0, "Other")
+    panel.c = _reel(tmp_path, "c", 300.0, 330.0, 320.0, "Third")
+    panel.set_reels([panel.a])
+    panel.set_reel(panel.a)
     return panel
 
 
@@ -44,12 +61,12 @@ def test_add_and_remove_elements(panel):
     panel.add_element("teaser")
     assert _kinds(panel) == ["teaser", "caption", "title"] and "reel" in seen
     assert panel.add_menu.isEmpty() and not panel.add_button.isEnabled()
-    saved = reel_elements.load_edits(panel.recording)["100.00-130.00"].template
+    saved = _saved(panel, "a").template
     assert saved.caption and saved.title and saved.teaser
     panel.element_list.setCurrentRow(1)
     panel._remove_element()                            # the caption
     assert _kinds(panel) == ["teaser", "title"] and [a.text() for a in panel.add_menu.actions()] == ["Subtitles"]
-    assert reel_elements.load_edits(panel.recording)["100.00-130.00"].template.caption is None
+    assert _saved(panel, "a").template.caption is None
 
 
 def test_a_style_change_is_saved_and_announced(panel):
@@ -60,25 +77,23 @@ def test_a_style_change_is_saved_and_announced(panel):
     panel.caption_form.color.set_color("#ff0000")
     panel.caption_form.color.changed.emit()
     assert seen and panel.template.caption.x == 300 and panel.template.caption.color == "#ff0000"
-    saved = reel_elements.load_edits(panel.recording)["100.00-130.00"].template
+    saved = _saved(panel, "a").template
     assert saved.caption.x == 300 and saved.caption.color == "#ff0000"
     assert panel.prefs.get("reels/templates") == ""
 
 
-REEL_B = {"start": 200.0, "end": 230.0, "peak": 220.0, "best_at": None, "menus": [], "title": "Other"}
-
-
 def test_elements_are_per_reel(panel):
-    panel.cuts = [(100.0, 130.0), (200.0, 230.0)]
+    panel.set_reels([panel.a, panel.b])
     panel.add_element("caption")
-    panel.set_reel(REEL_B)
+    panel.set_reel(panel.b)
     assert _kinds(panel) == [] and panel.template.caption is None          # reel B starts with nothing
     panel.add_element("title")
-    panel.set_reel({"start": 100.0, "end": 130.0, "peak": 120.0, "best_at": None, "menus": [], "title": "Big jump"})
+    panel.set_reel(panel.a)
     assert _kinds(panel) == ["caption"]
-    again = reels_panel.ReelsPanel(panel.prefs)                             # a new session reads the sidecar
-    again.set_recording(panel.recording)
-    again.set_reel(REEL_B)
+    again = reels_panel.ReelsPanel(panel.prefs)                             # a new session reads the reel's folder
+    b = cuts.load(panel.root / "b")
+    again.set_reels([b])
+    again.set_reel(b)
     assert _kinds(again) == ["title"]
 
 
@@ -93,12 +108,12 @@ def test_a_new_reel_has_no_elements_whatever_an_older_build_saved(panel):
     panel.add_element("caption")                                            # added: the look saved for the game
     assert _kinds(panel) == ["caption"] and panel.template.caption == style
     panel._remove_element()                                                 # the last one
-    assert _kinds(panel) == [] and reel_elements.load_edits(panel.recording)["100.00-130.00"].template == \
+    assert _kinds(panel) == [] and _saved(panel, "a").template == \
         reel_elements.Template()
 
 
 def test_apply_to_all_reels(panel):
-    panel.cuts = [(100.0, 130.0), (200.0, 230.0), (300.0, 330.0)]
+    panel.set_reels([panel.a, panel.b, panel.c])
     panel.add_element("caption")
     panel.add_element("teaser")
     panel.add_element("title")
@@ -110,12 +125,12 @@ def test_apply_to_all_reels(panel):
     panel.template_changed.connect(lambda: seen.append(1))
     panel.apply_to_all()
     assert seen
-    edits = reel_elements.load_edits(panel.recording)
-    for k in ("200.00-230.00", "300.00-330.00"):
+    edits = {k: _saved(panel, k) for k in "abc"}
+    for k in "bc":
         assert edits[k].template == panel.template and edits[k].template.caption.x == 123
         assert edits[k].transition == "cut"
         assert edits[k].teaser is None and edits[k].title is None           # not the times, not the text
-    assert edits["100.00-130.00"].teaser == pytest.approx((110.0, 112.0)) and edits["100.00-130.00"].title == "Mine"
+    assert edits["a"].teaser == pytest.approx((110.0, 112.0)) and edits["a"].title == "Mine"
 
 
 def test_title_text_is_per_reel(panel):
@@ -123,9 +138,9 @@ def test_title_text_is_per_reel(panel):
     assert panel.title_text() == "Big jump"
     panel._title_edited("Mine")
     assert panel.title_text() == "Mine"
-    assert reel_elements.load_edits(panel.recording)["100.00-130.00"].title == "Mine"
+    assert _saved(panel, "a").title == "Mine"
     panel._title_reset()
-    edits = reel_elements.load_edits(panel.recording)["100.00-130.00"]
+    edits = _saved(panel, "a")
     assert panel.title_text() == "Big jump" and edits.title is None and edits.template.title    # the element stays
 
 
@@ -149,7 +164,7 @@ def test_teaser_fields_and_edits(panel):
     panel.teaser_start.setValue(10.0)
     panel.teaser_stop.setValue(13.0)
     assert panel.teaser_span() == pytest.approx((110.0, 113.0))
-    assert reel_elements.load_edits(panel.recording)["100.00-130.00"].teaser == pytest.approx((110.0, 113.0))
+    assert _saved(panel, "a").teaser == pytest.approx((110.0, 113.0))
     panel._teaser_auto()
     assert panel.teaser_span() == pytest.approx((119.25, 120.75))
 
@@ -292,10 +307,10 @@ def test_a_teaser_drag_saves_only_at_the_end(panel):
     seen = []
     panel.reel_changed.connect(lambda: seen.append(1))
     panel.set_span((110.0, 112.0), final=False)
-    assert not seen and reel_elements.load_edits(panel.recording)["100.00-130.00"].teaser is None   # only the element is saved
+    assert not seen and _saved(panel, "a").teaser is None   # only the element is saved
     assert panel.teaser_start.value() == pytest.approx(10.0)
     panel.set_span(panel.teaser_span())
-    assert seen and reel_elements.load_edits(panel.recording)["100.00-130.00"].teaser == pytest.approx((110.0, 112.0))
+    assert seen and _saved(panel, "a").teaser == pytest.approx((110.0, 112.0))
 
 
 def test_title_placeholder_shows_the_reels_own_title(panel):
@@ -335,12 +350,12 @@ def test_transition_is_per_reel_and_automatic_resets_it(panel):
     assert panel.teaser_transition.currentText() == "Fade" and panel.teaser_fade.value() == pytest.approx(0.4)
     panel.teaser_transition.setCurrentText("Cut")
     assert not panel.teaser_fade.isEnabled()
-    assert reel_elements.load_edits(panel.recording)["100.00-130.00"].transition == "cut"
+    assert _saved(panel, "a").transition == "cut"
     panel.teaser_transition.setCurrentText("Fade")
     panel.teaser_fade.setValue(1.0)
-    assert reel_elements.load_edits(panel.recording)["100.00-130.00"].fade_s == pytest.approx(1.0)
+    assert _saved(panel, "a").fade_s == pytest.approx(1.0)
     panel._teaser_auto()
-    saved = reel_elements.load_edits(panel.recording)["100.00-130.00"]
+    saved = _saved(panel, "a")
     assert panel.teaser_fade.value() == pytest.approx(0.4) and (saved.teaser, saved.transition, saved.fade_s) == (None, None, None)
 
 
@@ -349,7 +364,9 @@ def test_the_user_case_start_at_10_s_of_a_19_s_reel(panel):
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtTest import QTest
 
-    panel.set_reel({"start": 2000.0, "end": 2019.0, "peak": 2005.0, "best_at": None, "menus": [], "title": "x"})
+    far = _reel(panel.root, "far", 2000.0, 2019.0, 2005.0, "x")
+    panel.set_reels([far])
+    panel.set_reel(far)
     panel.add_element("teaser")
     panel.teaser_stop.setValue(11.0)
     panel.teaser_start.setValue(10.0)
@@ -371,7 +388,7 @@ def test_the_user_case_start_at_10_s_of_a_19_s_reel(panel):
     QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(x(2012.0)), 15))
     moved = panel.teaser_span()
     assert moved[1] - moved[0] == pytest.approx(7.0, abs=0.1) and moved[0] > start
-    assert reel_elements.load_edits(panel.recording)["2000.00-2019.00"].teaser == pytest.approx(moved)
+    assert _saved(panel, "far").teaser == pytest.approx(moved)
 
 
 def test_range_drag_math():
